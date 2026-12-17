@@ -5,6 +5,7 @@ const isKiosk = new URLSearchParams(location.search).get('kiosk') === '1';
 const root = document.getElementById('app');
 
 let survey = null;
+let stage = 'welcome'; // 'welcome' | 'survey' | 'done'
 let answers = {};
 let demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
 let startTime = Date.now();
@@ -64,7 +65,7 @@ async function flushQueue() {
   if (flushing || !navigator.onLine) return;
   flushing = true;
   try {
-    let q = getQueue();
+    const q = getQueue();
     const remaining = [];
     for (const item of q) {
       try {
@@ -84,23 +85,41 @@ async function flushQueue() {
   }
 }
 
+function beginSurvey() {
+  stage = 'survey';
+  startTime = Date.now();
+  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), deviceType: getDeviceType() }).catch(() => {});
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 async function loadSurvey() {
   const cached = localStorage.getItem(CACHE_SURVEY_KEY);
   if (cached) {
     survey = JSON.parse(cached);
+    if (survey.welcome?.enabled === false) {
+      stage = 'survey';
+      startTime = Date.now();
+    }
     render();
   }
   try {
     const res = await fetch('/api/survey');
     if (res.ok) {
-      survey = await res.json();
+      const fresh = await res.json();
+      const prevVersion = survey?.version;
+      survey = fresh;
       localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
-      if (!submittedState) render();
+      if (prevVersion && prevVersion !== fresh.version) answers = {};
+      if (stage === 'welcome' && fresh.welcome?.enabled === false) {
+        beginSurvey();
+        return;
+      }
+      if (stage !== 'done') render();
     }
   } catch {
     if (!survey) renderError('Unable to load survey offline. Please connect once to cache.');
   }
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), deviceType: getDeviceType() }).catch(() => {});
 }
 
 function renderError(msg) {
@@ -116,27 +135,55 @@ function isAnswered(q) {
 function resetSurvey() {
   answers = {};
   demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
-  startTime = Date.now();
   submittedState = null;
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), deviceType: getDeviceType() }).catch(() => {});
-  render();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (survey?.welcome?.enabled !== false) {
+    stage = 'welcome';
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else {
+    beginSurvey();
+  }
+}
+
+function renderWelcome() {
+  const w = survey.welcome || {};
+  const card = el('section', { class: 'card welcome-card' }, [
+    w.badge ? el('div', { class: 'welcome-badge' }, w.badge) : null,
+    el('h1', {}, w.headline || survey.title),
+    w.description ? el('p', { class: 'welcome-desc' }, w.description) : null,
+    Array.isArray(w.highlights) && w.highlights.length
+      ? el('div', { class: 'highlight-pills' }, w.highlights.map(h => el('span', { class: 'highlight-pill' }, h)))
+      : null,
+    el('button', { class: 'primary welcome-cta', onclick: beginSurvey }, w.buttonText || 'Start Survey →'),
+    w.footerNote ? el('p', { class: 'muted', style: 'margin-top:1.1rem;' }, w.footerNote) : null
+  ]);
+
+  const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' },
+    el('a', { href: '/admin.html', class: 'muted' }, 'Organizer Admin Dashboard')
+  );
+
+  root.replaceChildren(card, adminLink);
 }
 
 function render() {
   if (!survey) return;
 
-  if (submittedState) {
-    const card = el('div', { class: 'card', style: 'text-align:center; padding: 2rem 1.25rem;' }, [
+  if (stage === 'done' && submittedState) {
+    const card = el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.5rem;' }, [
       el('h1', {}, 'Thank You!'),
       el('p', { class: 'muted' }, submittedState.offline
         ? 'Wi-Fi is offline — your response is saved safely and will sync automatically when connected.'
         : 'Your response has been recorded for the exhibition.'),
       submittedState.countdown !== undefined
         ? el('p', { class: 'badge ok', style: 'margin:1rem auto;' }, `Next visitor in ${submittedState.countdown}s…`)
-        : el('button', { class: 'primary', style: 'margin-top:1rem;', onclick: resetSurvey }, 'Submit Another Response')
+        : el('button', { class: 'primary', style: 'margin-top:1rem;', onclick: resetSurvey }, 'Back to Welcome')
     ]);
     root.replaceChildren(card);
+    return;
+  }
+
+  if (stage === 'welcome' && survey.welcome?.enabled !== false) {
+    renderWelcome();
     return;
   }
 
@@ -155,7 +202,12 @@ function render() {
   ]);
 
   const intro = el('div', { class: 'card' }, [
-    el('h1', {}, survey.title),
+    el('div', { class: 'row between' }, [
+      el('h1', {}, survey.title),
+      survey.welcome?.enabled !== false
+        ? el('button', { class: 'sm', onclick: () => { stage = 'welcome'; render(); } }, '← Welcome')
+        : null
+    ]),
     el('p', { class: 'muted' }, survey.subtitle)
   ]);
 
@@ -225,7 +277,7 @@ function render() {
     ])
   ]);
 
-  const errorBanner = el('p', { id: 'submit-err', style: 'color:#fca5a5; display:none;' });
+  const errorBanner = el('p', { id: 'submit-err', style: 'color:#fda4af; display:none;' });
   const submitBtn = el('button', {
     class: 'primary',
     style: 'width:100%; font-size:1.05rem;',
@@ -246,11 +298,12 @@ function render() {
           demographics,
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
+        stage = 'done';
         submittedState = { offline: res.offline, countdown: isKiosk ? 4 : undefined };
         render();
         if (isKiosk) {
           const timer = setInterval(() => {
-            if (!submittedState) return clearInterval(timer);
+            if (!submittedState || stage !== 'done') return clearInterval(timer);
             submittedState.countdown -= 1;
             if (submittedState.countdown <= 0) {
               clearInterval(timer);

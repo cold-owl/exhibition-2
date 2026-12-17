@@ -1,6 +1,16 @@
 const VALID_DEVICES = new Set(['Mobile', 'Tablet', 'Desktop']);
 const VALID_TYPES = new Set(['single_choice', 'multi_choice', 'rating_5', 'short_text']);
 
+const DEFAULT_WELCOME = {
+  enabled: true,
+  badge: 'INTERACTIVE EXHIBITION',
+  headline: 'Sports & Society Exhibition',
+  description: 'Share your perspective in under 60 seconds and watch our live exhibition insights update in real time.',
+  highlights: ['⚡ Under 60 seconds', '🔒 100% Anonymous', '📊 Live Wall Results'],
+  buttonText: 'Start Survey →',
+  footerNote: 'Tap above to begin'
+};
+
 let schemaReadyPromise = null;
 
 async function ensureSchema(db) {
@@ -44,10 +54,17 @@ async function ensureSchema(db) {
         count INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (survey_version, metric_key, option_key)
       )`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`),
       db.prepare(`INSERT INTO surveys (title, subtitle, questions_json, updated_at)
         SELECT ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM surveys)`
-      ).bind('Sports & Society Exhibition Survey', 'Share your thoughts in under 60 seconds', defaultQs, new Date().toISOString())
+      ).bind('Sports & Society Exhibition Survey', 'Share your thoughts in under 60 seconds', defaultQs, new Date().toISOString()),
+      db.prepare(`INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)`)
+        .bind('welcome', JSON.stringify(DEFAULT_WELCOME), new Date().toISOString())
     ]).catch(err => {
       schemaReadyPromise = null;
       throw err;
@@ -94,6 +111,9 @@ export default {
         if (pathname === '/api/admin/survey' && request.method === 'PUT') {
           return await handleUpdateSurvey(request, env);
         }
+        if (pathname === '/api/admin/welcome' && request.method === 'PUT') {
+          return await handleUpdateWelcome(request, env);
+        }
         if (pathname === '/api/admin/stats' && request.method === 'GET') {
           return await handleGetStats(url, env);
         }
@@ -115,6 +135,15 @@ export default {
   }
 };
 
+function parseWelcome(row) {
+  if (!row) return DEFAULT_WELCOME;
+  try {
+    return { ...DEFAULT_WELCOME, ...JSON.parse(row.value_json) };
+  } catch {
+    return DEFAULT_WELCOME;
+  }
+}
+
 async function getLatestSurvey(env) {
   const row = await env.DB.prepare(
     'SELECT version, title, subtitle, questions_json, updated_at FROM surveys ORDER BY version DESC LIMIT 1'
@@ -129,12 +158,52 @@ async function getLatestSurvey(env) {
 }
 
 async function handleGetSurvey(env) {
-  const survey = await getLatestSurvey(env);
+  const [surveyRow, welcomeRow] = await env.DB.batch([
+    env.DB.prepare('SELECT version, title, subtitle, questions_json, updated_at FROM surveys ORDER BY version DESC LIMIT 1'),
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome')
+  ]);
+  const s = surveyRow.results[0];
+  const questions = JSON.parse(s.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order);
   return json(
-    { ...survey, questions: survey.questions.filter(q => q.active).sort((a, b) => a.order - b.order) },
+    {
+      version: s.version,
+      title: s.title,
+      subtitle: s.subtitle,
+      questions,
+      welcome: parseWelcome(welcomeRow.results[0]),
+      updatedAt: s.updated_at
+    },
     200,
     { 'Cache-Control': 'public, max-age=5' }
   );
+}
+
+async function handleUpdateWelcome(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object') return json({ error: 'Invalid payload' }, 400);
+
+  const headline = typeof body.headline === 'string' ? body.headline.trim().slice(0, 120) : '';
+  if (!headline) return json({ error: 'Headline is required' }, 400);
+
+  const clean = {
+    enabled: body.enabled !== false,
+    badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 50) : '',
+    headline,
+    description: typeof body.description === 'string' ? body.description.trim().slice(0, 400) : '',
+    highlights: Array.isArray(body.highlights)
+      ? body.highlights.map(h => String(h).trim().slice(0, 45)).filter(Boolean).slice(0, 4)
+      : [],
+    buttonText: (typeof body.buttonText === 'string' && body.buttonText.trim())
+      ? body.buttonText.trim().slice(0, 40) : 'Start Survey →',
+    footerNote: typeof body.footerNote === 'string' ? body.footerNote.trim().slice(0, 120) : ''
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).bind('welcome', JSON.stringify(clean), new Date().toISOString()).run();
+
+  return json({ ok: true, welcome: clean });
 }
 
 async function handlePostStart(request, env) {
@@ -324,7 +393,7 @@ async function handleGetStats(url, env) {
       }
     : latest;
 
-  const [aggResult, startsResult, versionsResult, recentTextResult] = await env.DB.batch([
+  const [aggResult, startsResult, versionsResult, recentTextResult, welcomeResult] = await env.DB.batch([
     filterVersion
       ? env.DB.prepare('SELECT metric_key, option_key, count FROM aggregates WHERE survey_version = ?').bind(filterVersion)
       : env.DB.prepare('SELECT metric_key, option_key, SUM(count) AS count FROM aggregates GROUP BY metric_key, option_key'),
@@ -332,7 +401,8 @@ async function handleGetStats(url, env) {
     env.DB.prepare('SELECT version, title, updated_at FROM surveys ORDER BY version DESC LIMIT 20'),
     filterVersion
       ? env.DB.prepare('SELECT answers_json, submitted_at FROM responses WHERE survey_version = ? ORDER BY submitted_at DESC LIMIT 20').bind(filterVersion)
-      : env.DB.prepare('SELECT answers_json, submitted_at FROM responses ORDER BY submitted_at DESC LIMIT 20')
+      : env.DB.prepare('SELECT answers_json, submitted_at FROM responses ORDER BY submitted_at DESC LIMIT 20'),
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome')
   ]);
 
   const shortTextIds = new Set(displaySurvey.questions.filter(q => q.type === 'short_text').map(q => q.id));
@@ -351,6 +421,7 @@ async function handleGetStats(url, env) {
   return json({
     latestSurvey: latest,
     displaySurvey,
+    welcome: parseWelcome(welcomeResult.results[0]),
     versions: versionsResult.results,
     activeVersionFilter: filterVersion ?? 'all',
     totalStarts: startsResult.results[0]?.totalStarts || 0,

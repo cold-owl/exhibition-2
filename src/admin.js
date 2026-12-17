@@ -3,9 +3,10 @@ import QRCode from 'qrcode';
 const root = document.getElementById('admin-app');
 
 let authed = false;
-let tab = 'analytics'; // 'analytics' | 'builder' | 'tools'
+let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'tools'
 let stats = null;
 let draftSurvey = null;
+let draftWelcome = null;
 let versionFilter = '';
 let paused = false;
 let qrModalMode = null; // null | 'visitor' | 'kiosk'
@@ -36,9 +37,8 @@ async function fetchStats() {
   if (!res.ok) return;
   authed = true;
   stats = await res.json();
-  if (!draftSurvey) {
-    draftSurvey = structuredClone(stats.latestSurvey);
-  }
+  if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
+  if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
   render();
 }
 
@@ -48,9 +48,7 @@ function aggLookup(metric, option) {
 }
 
 async function resetAllData() {
-  if (!confirm('Reset all responses, QR starts, and chart counts to 0?\n\nYour survey questions will be kept so you can start collecting all over again.')) {
-    return;
-  }
+  if (!confirm('Reset all responses, QR starts, and chart counts to 0?\n\nYour welcome screen and questions will stay intact.')) return;
   const res = await fetch('/api/admin/responses', { method: 'DELETE' });
   if (!res.ok) {
     const d = await res.json().catch(() => ({}));
@@ -58,7 +56,7 @@ async function resetAllData() {
     render();
     return;
   }
-  statusMsg = 'All responses and counts reset to 0 — ready to start taking responses again!';
+  statusMsg = 'All responses and counts reset to 0 — ready to start collecting again!';
   await fetchStats();
 }
 
@@ -95,6 +93,7 @@ function renderLogin() {
       });
       if (res.ok) {
         draftSurvey = null;
+        draftWelcome = null;
         await fetchStats();
       } else {
         const d = await res.json().catch(() => ({}));
@@ -104,7 +103,7 @@ function renderLogin() {
     }
   }, [
     el('h1', {}, 'Organizer Login'),
-    el('p', { class: 'muted' }, 'Sign in to manage survey questions and view live analytics.'),
+    el('p', { class: 'muted' }, 'Sign in to customize your welcome page, questions, and live analytics.'),
     pw,
     err,
     el('button', { type: 'submit', class: 'primary', style: 'width:100%; margin-top:0.85rem;' }, 'Sign In')
@@ -163,19 +162,129 @@ function renderAnalytics() {
     ]);
   });
 
-  const devCard = el('div', { class: 'card' }, [
-    el('h3', {}, 'Devices'),
-    ...['Mobile', 'Tablet', 'Desktop'].map(d => {
-      const c = aggLookup('device', d);
+  const makeBreakdownCard = (title, metric, opts) => el('div', { class: 'card' }, [
+    el('h3', {}, title),
+    ...opts.map(opt => {
+      const c = aggLookup(metric, opt);
       const pct = totalResp ? Math.round((c / totalResp) * 100) : 0;
       return el('div', { class: 'bar-row' }, [
-        el('div', { class: 'row between' }, [el('span', {}, d), el('span', { class: 'muted' }, `${c} (${pct}%)`)]),
+        el('div', { class: 'row between' }, [el('span', {}, opt), el('span', { class: 'muted' }, `${c} (${pct}%)`)]),
         el('div', { class: 'bar-track' }, el('div', { class: 'bar-fill', style: `width:${pct}%` }))
       ]);
     })
   ]);
 
-  return el('div', {}, [kpis, el('div', { class: 'grid-2' }, [...cards, devCard])]);
+  const devCard = makeBreakdownCard('Devices', 'device', ['Mobile', 'Tablet', 'Desktop']);
+  const ageCard = makeBreakdownCard('Age Groups', 'demo.ageGroup', ['Under 18', '18–24', '25–34', '35–49', '50+', 'Skipped']);
+  const genderCard = makeBreakdownCard('Gender', 'demo.gender', ['Female', 'Male', 'Non-binary', 'Prefer not to say', 'Skipped']);
+
+  return el('div', {}, [kpis, el('div', { class: 'grid-2' }, [...cards, devCard, ageCard, genderCard])]);
+}
+
+function renderWelcomeEditor() {
+  const previewHost = el('div', { class: 'preview-frame' });
+
+  const updatePreview = () => {
+    if (!draftWelcome.enabled) {
+      previewHost.replaceChildren(el('div', { class: 'card' }, [
+        el('h3', {}, 'Welcome Page Disabled'),
+        el('p', { class: 'muted' }, 'Visitors will go directly to Question 1 when scanning the QR code.')
+      ]));
+      return;
+    }
+    previewHost.replaceChildren(el('div', { class: 'card welcome-card', style: 'margin-top:0;' }, [
+      draftWelcome.badge ? el('div', { class: 'welcome-badge' }, draftWelcome.badge) : null,
+      el('h1', {}, draftWelcome.headline || 'Welcome'),
+      draftWelcome.description ? el('p', { class: 'welcome-desc' }, draftWelcome.description) : null,
+      Array.isArray(draftWelcome.highlights) && draftWelcome.highlights.length
+        ? el('div', { class: 'highlight-pills' }, draftWelcome.highlights.filter(Boolean).map(h => el('span', { class: 'highlight-pill' }, h)))
+        : null,
+      el('button', { type: 'button', class: 'primary welcome-cta' }, draftWelcome.buttonText || 'Start Survey →'),
+      draftWelcome.footerNote ? el('p', { class: 'muted', style: 'margin-top:1rem;' }, draftWelcome.footerNote) : null
+    ]));
+  };
+
+  const field = (label, val, onInput, isArea = false) => {
+    const inp = isArea
+      ? el('textarea', { oninput: e => { onInput(e.target.value); updatePreview(); } })
+      : el('input', { type: 'text', value: val || '', oninput: e => { onInput(e.target.value); updatePreview(); } });
+    if (isArea) inp.value = val || '';
+    return el('div', { style: 'margin-top:0.65rem;' }, [el('label', { class: 'muted' }, label), inp]);
+  };
+
+  while ((draftWelcome.highlights || []).length < 3) {
+    (draftWelcome.highlights ||= []).push('');
+  }
+
+  updatePreview();
+
+  return el('div', { class: 'grid-2' }, [
+    el('div', { class: 'card' }, [
+      el('div', { class: 'row between' }, [
+        el('h3', {}, 'Welcome Page Settings'),
+        el('button', {
+          class: `sm ${draftWelcome.enabled ? 'primary' : ''}`,
+          onclick: () => { draftWelcome.enabled = !draftWelcome.enabled; render(); }
+        }, draftWelcome.enabled ? 'Welcome Page: ON' : 'Welcome Page: OFF')
+      ]),
+      field('Top Badge', draftWelcome.badge, v => { draftWelcome.badge = v; }),
+      field('Main Headline', draftWelcome.headline, v => { draftWelcome.headline = v; }),
+      field('Welcome Message', draftWelcome.description, v => { draftWelcome.description = v; }, true),
+      el('label', { class: 'muted', style: 'display:block; margin-top:0.75rem;' }, 'Highlight Pills (up to 3)'),
+      ...draftWelcome.highlights.slice(0, 3).map((h, i) =>
+        el('input', {
+          type: 'text',
+          style: 'margin-top:0.4rem;',
+          placeholder: `Highlight ${i + 1} (e.g. ⚡ Under 60 seconds)`,
+          value: h,
+          oninput: e => { draftWelcome.highlights[i] = e.target.value; updatePreview(); }
+        })
+      ),
+      field('Start Button Text', draftWelcome.buttonText, v => { draftWelcome.buttonText = v; }),
+      field('Small Note Below Button', draftWelcome.footerNote, v => { draftWelcome.footerNote = v; }),
+      el('div', { class: 'row', style: 'margin-top:1rem;' }, [
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const res = await fetch('/api/admin/welcome', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(draftWelcome)
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              statusMsg = `Error: ${d.error || 'Could not save welcome page'}`;
+            } else {
+              draftWelcome = structuredClone(d.welcome);
+              statusMsg = 'Welcome page updated live!';
+              await fetchStats();
+              return;
+            }
+            render();
+          }
+        }, 'Save Welcome Page'),
+        el('button', {
+          class: 'sm',
+          onclick: () => {
+            draftWelcome = {
+              enabled: true,
+              badge: 'INTERACTIVE EXHIBITION',
+              headline: 'Sports & Society Exhibition',
+              description: 'Share your perspective in under 60 seconds and watch our live exhibition insights update in real time.',
+              highlights: ['⚡ Under 60 seconds', '🔒 100% Anonymous', '📊 Live Wall Results'],
+              buttonText: 'Start Survey →',
+              footerNote: 'Tap above to begin'
+            };
+            render();
+          }
+        }, 'Reset Defaults')
+      ])
+    ]),
+    el('div', {}, [
+      el('h3', {}, 'Live Welcome Preview'),
+      previewHost
+    ])
+  ]);
 }
 
 function renderBuilder() {
@@ -420,6 +529,7 @@ function render() {
 
   const tabs = el('div', { class: 'tabs no-present no-print' }, [
     el('button', { class: `tab sm ${tab === 'analytics' ? 'active' : ''}`, onclick: () => { tab = 'analytics'; render(); } }, 'Live Analytics'),
+    el('button', { class: `tab sm ${tab === 'welcome' ? 'active' : ''}`, onclick: () => { tab = 'welcome'; render(); } }, 'Welcome Page'),
     el('button', { class: `tab sm ${tab === 'builder' ? 'active' : ''}`, onclick: () => { tab = 'builder'; render(); } }, 'Question Builder'),
     el('button', { class: `tab sm ${tab === 'tools' ? 'active' : ''}`, onclick: () => { tab = 'tools'; render(); } }, 'QR & Testing')
   ]);
@@ -431,7 +541,11 @@ function render() {
       ])
     : null;
 
-  const body = tab === 'analytics' ? renderAnalytics() : tab === 'builder' ? renderBuilder() : renderTools();
+  const body =
+    tab === 'analytics' ? renderAnalytics()
+    : tab === 'welcome' ? renderWelcomeEditor()
+    : tab === 'builder' ? renderBuilder()
+    : renderTools();
 
   root.replaceChildren(topBar, tabs, notice, body, qrModalMode ? renderQrModal() : null);
 }
