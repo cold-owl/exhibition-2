@@ -48,13 +48,11 @@ async function enqueueOrSend(url, body) {
     if (res.ok) return { sent: true, offline: false };
     if (res.status >= 400 && res.status < 500) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Validation failed');
+      throw Object.assign(new Error(err.error || 'Validation failed'), { isValidation: true });
     }
     throw new Error('Server unavailable');
   } catch (err) {
-    if (err.message && !err.message.includes('fetch') && !err.message.includes('unavailable') && navigator.onLine) {
-      throw err; // Real validation error from server
-    }
+    if (err.isValidation) throw err;
     const q = getQueue();
     q.push({ url, body });
     setQueue(q);
