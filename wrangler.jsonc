@@ -14,5 +14,11 @@
       "database_name": "exhibition-survey-db",
       "database_id": "213887d8-ad24-4f9b-90ec-fe7872bbeaf9"
     }
-  ]
+  ],
+  "observability": {
+    "logs": {
+      "enabled": false,
+      "invocation_logs": true
+    }
+  }
 }
