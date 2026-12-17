@@ -47,9 +47,42 @@ function aggLookup(metric, option) {
   return found ? found.count : 0;
 }
 
+async function resetAllData() {
+  if (!confirm('Reset all responses, QR starts, and chart counts to 0?\n\nYour survey questions will be kept so you can start collecting all over again.')) {
+    return;
+  }
+  const res = await fetch('/api/admin/responses', { method: 'DELETE' });
+  if (!res.ok) {
+    const d = await res.json().catch(() => ({}));
+    statusMsg = `Error: ${d.error || 'Could not reset data'}`;
+    render();
+    return;
+  }
+  statusMsg = 'All responses and counts reset to 0 — ready to start taking responses again!';
+  await fetchStats();
+}
+
+function resetBuilderToDefault() {
+  if (!confirm('Replace your current draft with the original 5 Sports & Society questions?')) return;
+  draftSurvey = {
+    ...draftSurvey,
+    title: 'Sports & Society Exhibition Survey',
+    subtitle: 'Share your thoughts in under 60 seconds',
+    questions: [
+      { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'] },
+      { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'] },
+      { id: 'q_schools', order: 3, active: true, type: 'single_choice', required: true, prompt: 'Should schools dedicate more time to sports?', options: ['Yes', 'No', 'Maybe'] },
+      { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'] },
+      { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'] }
+    ]
+  };
+  statusMsg = 'Default questions loaded — click "Publish Survey" to make them live.';
+  render();
+}
+
 function renderLogin() {
   const pw = el('input', { type: 'password', placeholder: 'Admin Password', autocomplete: 'current-password' });
-  const err = el('p', { style: 'color:#fca5a5; display:none;' });
+  const err = el('p', { style: 'color:#fda4af; display:none;' });
   const form = el('form', {
     class: 'card',
     style: 'max-width:420px; margin: 4rem auto;',
@@ -130,7 +163,6 @@ function renderAnalytics() {
     ]);
   });
 
-  // Device breakdown card
   const devCard = el('div', { class: 'card' }, [
     el('h3', {}, 'Devices'),
     ...['Mobile', 'Tablet', 'Desktop'].map(d => {
@@ -275,7 +307,8 @@ function renderBuilder() {
             render();
           }
         }, '+ Add Question'),
-        publishBtn
+        publishBtn,
+        el('button', { class: 'danger sm', onclick: resetBuilderToDefault }, 'Reset to Default')
       ])
     ]),
     el('div', {}, [
@@ -296,26 +329,22 @@ function renderTools() {
       ])
     ]),
     el('div', { class: 'card' }, [
-      el('h3', {}, 'Testing & Data Management'),
-      el('p', { class: 'muted' }, 'Simulate responses against your active custom questions or clear test data before doors open.'),
+      el('h3', {}, 'Testing & Reset'),
+      el('p', { class: 'muted' }, 'Simulate responses against your active questions or reset everything back to 0 before starting fresh.'),
       el('div', { class: 'row', style: 'margin-top:0.75rem;' }, [
         el('button', {
           onclick: async () => {
             statusMsg = 'Simulating 25 responses…'; render();
-            await fetch('/api/admin/simulate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: 25 }) });
-            statusMsg = 'Added 25 simulated responses!';
+            const res = await fetch('/api/admin/simulate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ count: 25 })
+            });
+            statusMsg = res.ok ? 'Added 25 simulated responses!' : 'Simulation failed.';
             await fetchStats();
           }
         }, 'Simulate 25 Responses'),
-        el('button', {
-          class: 'danger',
-          onclick: async () => {
-            if (!confirm('Delete all recorded responses and starts?')) return;
-            await fetch('/api/admin/responses', { method: 'DELETE' });
-            statusMsg = 'All response data cleared.';
-            await fetchStats();
-          }
-        }, 'Clear All Responses')
+        el('button', { class: 'danger', onclick: resetAllData }, 'Reset All Responses')
       ])
     ])
   ]);
@@ -381,6 +410,7 @@ function render() {
         class: 'btn sm',
         href: `/api/admin/export?version=${encodeURIComponent(stats.activeVersionFilter)}`
       }, 'Export CSV'),
+      el('button', { class: 'sm danger', onclick: resetAllData }, 'Reset Data'),
       el('button', {
         class: 'sm',
         onclick: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); }
@@ -394,7 +424,13 @@ function render() {
     el('button', { class: `tab sm ${tab === 'tools' ? 'active' : ''}`, onclick: () => { tab = 'tools'; render(); } }, 'QR & Testing')
   ]);
 
-  const notice = statusMsg ? el('div', { class: 'card no-present', style: 'border-color:var(--primary);' }, statusMsg) : null;
+  const notice = statusMsg
+    ? el('div', { class: 'card row between no-present', style: 'border-color:var(--cyan);' }, [
+        el('span', {}, statusMsg),
+        el('button', { class: 'sm', onclick: () => { statusMsg = ''; render(); } }, '✕')
+      ])
+    : null;
+
   const body = tab === 'analytics' ? renderAnalytics() : tab === 'builder' ? renderBuilder() : renderTools();
 
   root.replaceChildren(topBar, tabs, notice, body, qrModalMode ? renderQrModal() : null);
