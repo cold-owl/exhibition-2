@@ -46,17 +46,36 @@ function orgQuery(extra = '') {
 }
 
 async function fetchStats() {
-  const res = await fetch(`/api/admin/stats${orgQuery(versionFilter ? `version=${encodeURIComponent(versionFilter)}` : '')}`);
-  if (res.status === 401) { authed = false; render(); return; }
-  if (!res.ok) return;
-  authed = true;
-  stats = await res.json();
-  activeOrgCode = stats.org.slug;
-  if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
-  if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
-  if (!draftExp) draftExp = structuredClone(stats.experience);
-  applyTheme(draftExp || stats.experience);
-  render();
+  try {
+    const res = await fetch(`/api/admin/stats${orgQuery(versionFilter ? `version=${encodeURIComponent(versionFilter)}` : '')}`);
+    if (res.status === 401) { authed = false; render(); return; }
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
+        el('h2', {}, 'Server Error'),
+        el('p', { class: 'muted' }, d.error || `API returned HTTP ${res.status}`),
+        el('div', { class: 'row', style: 'margin-top:1rem;' }, [
+          el('button', { class: 'primary', onclick: fetchStats }, 'Retry'),
+          el('button', { onclick: () => { authed = false; render(); } }, 'Go to Login')
+        ])
+      ]));
+      return;
+    }
+    authed = true;
+    stats = await res.json();
+    activeOrgCode = stats.org.slug;
+    if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
+    if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
+    if (!draftExp) draftExp = structuredClone(stats.experience);
+    applyTheme(draftExp || stats.experience);
+    render();
+  } catch (err) {
+    root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
+      el('h2', {}, 'Connection Error'),
+      el('p', { class: 'muted' }, err?.message || 'Could not reach server.'),
+      el('button', { class: 'primary', style: 'margin-top:1rem;', onclick: fetchStats }, 'Retry')
+    ]));
+  }
 }
 
 async function fetchTeam() {

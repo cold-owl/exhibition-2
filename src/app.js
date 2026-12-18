@@ -128,37 +128,45 @@ function beginSurvey() {
 }
 
 async function loadSurvey() {
-  const cached = localStorage.getItem(CACHE_SURVEY_KEY);
-  if (cached) {
-    survey = JSON.parse(cached);
-    applyTheme(survey.experience);
-    if (survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
-    render();
-  }
   try {
-    const res = await fetch(`/api/survey?org=${encodeURIComponent(orgSlug)}`);
-    if (res.status === 404) {
-      renderError(`Company or exhibition "${orgSlug}" was not found.`);
-      return;
-    }
-    if (res.ok) {
-      const fresh = await res.json();
-      const prevVersion = survey?.version;
-      survey = fresh;
+    const cached = localStorage.getItem(CACHE_SURVEY_KEY);
+    if (cached) {
+      survey = JSON.parse(cached);
       applyTheme(survey.experience);
-      document.title = survey.title || 'Exhibition Survey';
-      localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
-      if (prevVersion && prevVersion !== fresh.version) answers = {};
-      if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
-      if (stage !== 'done') render();
+      if (survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
+      render();
     }
   } catch {
-    if (!survey) renderError('Unable to load survey offline. Please connect once to cache.');
+    localStorage.removeItem(CACHE_SURVEY_KEY);
+  }
+
+  try {
+    const res = await fetch(`/api/survey?org=${encodeURIComponent(orgSlug)}`);
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      if (!survey) renderError(d.error || `Server error (${res.status}) loading "${orgSlug}".`);
+      return;
+    }
+    const fresh = await res.json();
+    const prevVersion = survey?.version;
+    survey = fresh;
+    applyTheme(survey.experience);
+    document.title = survey.title || 'Exhibition Survey';
+    localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
+    if (prevVersion && prevVersion !== fresh.version) answers = {};
+    if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
+    if (stage !== 'done') render();
+  } catch (err) {
+    if (!survey) renderError(`Unable to load survey (${err?.message || 'offline'}). Please check your connection.`);
   }
 }
 
 function renderError(msg) {
-  root.replaceChildren(el('div', { class: 'card' }, [el('h2', {}, 'Notice'), el('p', { class: 'muted' }, msg)]));
+  root.replaceChildren(el('div', { class: 'card', style: 'margin-top:2rem;' }, [
+    el('h2', {}, 'Notice'),
+    el('p', { class: 'muted' }, msg),
+    el('button', { class: 'primary', style: 'margin-top:0.75rem;', onclick: loadSurvey }, 'Retry')
+  ]));
 }
 
 function isAnswered(q) {

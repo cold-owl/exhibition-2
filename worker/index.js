@@ -43,9 +43,43 @@ async function ensureSchema(db) {
     schemaReadyPromise = (async () => {
       const now = new Date().toISOString();
 
-      // Safe in-place migration if upgrading from single-tenant D1
-      const surveysHasOrg = await hasCol(db, 'surveys', 'org_id');
-      if (surveysHasOrg === false) {
+      await db.prepare(`CREATE TABLE IF NOT EXISTS organizations (
+        id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS admins (
+        id TEXT PRIMARY KEY, org_id TEXT NOT NULL, username TEXT NOT NULL, name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'admin', password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, UNIQUE (org_id, username)
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS surveys (
+        version INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL DEFAULT 'default',
+        title TEXT NOT NULL, subtitle TEXT NOT NULL, questions_json TEXT NOT NULL, updated_at TEXT NOT NULL
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS responses (
+        id TEXT PRIMARY KEY, org_id TEXT NOT NULL DEFAULT 'default', survey_version INTEGER NOT NULL,
+        answers_json TEXT NOT NULL, demographics_json TEXT NOT NULL, device_type TEXT NOT NULL,
+        completion_time INTEGER NOT NULL, submitted_at TEXT NOT NULL
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS starts (
+        id TEXT PRIMARY KEY, org_id TEXT NOT NULL DEFAULT 'default', device_type TEXT NOT NULL, started_at TEXT NOT NULL
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS aggregates (
+        org_id TEXT NOT NULL, survey_version INTEGER NOT NULL, metric_key TEXT NOT NULL,
+        option_key TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (org_id, survey_version, metric_key, option_key)
+      )`).run();
+
+      await db.prepare(`CREATE TABLE IF NOT EXISTS settings (
+        org_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY (org_id, key)
+      )`).run();
+
+      if ((await hasCol(db, 'surveys', 'org_id')) === false) {
         await db.prepare(`ALTER TABLE surveys ADD COLUMN org_id TEXT NOT NULL DEFAULT 'default'`).run();
       }
       if ((await hasCol(db, 'responses', 'org_id')) === false) {
@@ -54,93 +88,34 @@ async function ensureSchema(db) {
       if ((await hasCol(db, 'starts', 'org_id')) === false) {
         await db.prepare(`ALTER TABLE starts ADD COLUMN org_id TEXT NOT NULL DEFAULT 'default'`).run();
       }
+
       if ((await hasCol(db, 'aggregates', 'org_id')) === false) {
-        await db.batch([
-          db.prepare(`CREATE TABLE aggregates_v2 (
-            org_id TEXT NOT NULL, survey_version INTEGER NOT NULL, metric_key TEXT NOT NULL,
-            option_key TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (org_id, survey_version, metric_key, option_key)
-          )`),
-          db.prepare(`INSERT INTO aggregates_v2 (org_id, survey_version, metric_key, option_key, count)
-            SELECT 'default', survey_version, metric_key, option_key, count FROM aggregates`),
-          db.prepare(`DROP TABLE aggregates`),
-          db.prepare(`ALTER TABLE aggregates_v2 RENAME TO aggregates`)
-        ]);
-      }
-      if ((await hasCol(db, 'settings', 'org_id')) === false) {
-        await db.batch([
-          db.prepare(`CREATE TABLE settings_v2 (
-            org_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at TEXT NOT NULL,
-            PRIMARY KEY (org_id, key)
-          )`),
-          db.prepare(`INSERT INTO settings_v2 (org_id, key, value_json, updated_at)
-            SELECT 'default', key, value_json, updated_at FROM settings`),
-          db.prepare(`DROP TABLE settings`),
-          db.prepare(`ALTER TABLE settings_v2 RENAME TO settings`)
-        ]);
-      }
-
-      await db.batch([
-        db.prepare(`CREATE TABLE IF NOT EXISTS organizations (
-          id TEXT PRIMARY KEY,
-          slug TEXT UNIQUE NOT NULL,
-          name TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        )`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS admins (
-          id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL,
-          username TEXT NOT NULL,
-          name TEXT NOT NULL,
-          role TEXT NOT NULL DEFAULT 'admin',
-          password_hash TEXT NOT NULL,
-          active INTEGER NOT NULL DEFAULT 1,
-          created_at TEXT NOT NULL,
-          UNIQUE (org_id, username)
-        )`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS surveys (
-          version INTEGER PRIMARY KEY AUTOINCREMENT,
-          org_id TEXT NOT NULL DEFAULT 'default',
-          title TEXT NOT NULL,
-          subtitle TEXT NOT NULL,
-          questions_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        )`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS responses (
-          id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL DEFAULT 'default',
-          survey_version INTEGER NOT NULL,
-          answers_json TEXT NOT NULL,
-          demographics_json TEXT NOT NULL,
-          device_type TEXT NOT NULL,
-          completion_time INTEGER NOT NULL,
-          submitted_at TEXT NOT NULL
-        )`),
-        db.prepare(`CREATE INDEX IF NOT EXISTS idx_responses_org_ver ON responses(org_id, survey_version, submitted_at DESC)`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS starts (
-          id TEXT PRIMARY KEY,
-          org_id TEXT NOT NULL DEFAULT 'default',
-          device_type TEXT NOT NULL,
-          started_at TEXT NOT NULL
-        )`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS aggregates (
-          org_id TEXT NOT NULL,
-          survey_version INTEGER NOT NULL,
-          metric_key TEXT NOT NULL,
-          option_key TEXT NOT NULL,
-          count INTEGER NOT NULL DEFAULT 0,
+        await db.prepare(`DROP TABLE IF EXISTS aggregates_v2`).run();
+        await db.prepare(`CREATE TABLE aggregates_v2 (
+          org_id TEXT NOT NULL, survey_version INTEGER NOT NULL, metric_key TEXT NOT NULL,
+          option_key TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (org_id, survey_version, metric_key, option_key)
-        )`),
-        db.prepare(`CREATE TABLE IF NOT EXISTS settings (
-          org_id TEXT NOT NULL,
-          key TEXT NOT NULL,
-          value_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          PRIMARY KEY (org_id, key)
-        )`),
-        db.prepare(`INSERT OR IGNORE INTO organizations (id, slug, name, created_at) VALUES ('default', 'default', 'Sports & Society Exhibition', ?)`).bind(now)
-      ]);
+        )`).run();
+        await db.prepare(`INSERT INTO aggregates_v2 (org_id, survey_version, metric_key, option_key, count)
+          SELECT 'default', survey_version, metric_key, option_key, count FROM aggregates`).run();
+        await db.prepare(`DROP TABLE aggregates`).run();
+        await db.prepare(`ALTER TABLE aggregates_v2 RENAME TO aggregates`).run();
+      }
 
+      if ((await hasCol(db, 'settings', 'org_id')) === false) {
+        await db.prepare(`DROP TABLE IF EXISTS settings_v2`).run();
+        await db.prepare(`CREATE TABLE settings_v2 (
+          org_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY (org_id, key)
+        )`).run();
+        await db.prepare(`INSERT INTO settings_v2 (org_id, key, value_json, updated_at)
+          SELECT 'default', key, value_json, updated_at FROM settings`).run();
+        await db.prepare(`DROP TABLE settings`).run();
+        await db.prepare(`ALTER TABLE settings_v2 RENAME TO settings`).run();
+      }
+
+      await db.prepare(`CREATE INDEX IF NOT EXISTS idx_responses_org_ver ON responses(org_id, survey_version, submitted_at DESC)`).run();
+      await db.prepare(`INSERT OR IGNORE INTO organizations (id, slug, name, created_at) VALUES ('default', 'default', 'Sports & Society Exhibition', ?)`).bind(now).run();
       await seedOrgDefaults(db, 'default', 'Sports & Society Exhibition');
     })().catch(err => {
       schemaReadyPromise = null;
