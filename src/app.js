@@ -1,8 +1,8 @@
 const params = new URLSearchParams(location.search);
-const orgSlug = (params.get('org') || 'default').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'default';
+const formSlug = (params.get('form') || params.get('org') || 'default').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'default';
 const isKiosk = params.get('kiosk') === '1';
 
-const CACHE_SURVEY_KEY = `exhibition_survey_cache_${orgSlug}`;
+const CACHE_SURVEY_KEY = `exhibition_form_cache_${formSlug}`;
 const QUEUE_KEY = 'exhibition_offline_queue';
 const root = document.getElementById('app');
 
@@ -122,7 +122,7 @@ function getVisibleQuestions() {
 function beginSurvey() {
   stage = 'survey';
   startTime = Date.now();
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), org: orgSlug, deviceType: getDeviceType() }).catch(() => {});
+  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), form: formSlug, deviceType: getDeviceType() }).catch(() => {});
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -141,17 +141,17 @@ async function loadSurvey() {
   }
 
   try {
-    const res = await fetch(`/api/survey?org=${encodeURIComponent(orgSlug)}`);
+    const res = await fetch(`/api/survey?form=${encodeURIComponent(formSlug)}`);
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      if (!survey) renderError(d.error || `Server error (${res.status}) loading "${orgSlug}".`);
+      if (!survey) renderError(d.error || `Server error (${res.status}) loading "${formSlug}".`);
       return;
     }
     const fresh = await res.json();
     const prevVersion = survey?.version;
     survey = fresh;
     applyTheme(survey.experience);
-    document.title = survey.title || 'Exhibition Survey';
+    document.title = survey.form?.name || survey.title || 'Exhibition Survey';
     localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
     if (prevVersion && prevVersion !== fresh.version) answers = {};
     if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
@@ -211,11 +211,11 @@ function renderWelcome() {
     w.footerNote ? el('p', { class: 'muted', style: 'margin-top:1.1rem;' }, w.footerNote) : null
   ]);
 
-  const adminHref = orgSlug === 'default' ? '/admin.html' : `/admin.html?org=${encodeURIComponent(orgSlug)}`;
+  const adminHref = formSlug === 'default' ? '/admin.html' : `/admin.html?form=${encodeURIComponent(formSlug)}`;
   const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' },
     el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
-  root.replaceChildren(card, adminLink);
+  root.replaceChildren(...[card, adminLink].filter(Boolean));
 }
 
 function renderLiveResultsBlock(results) {
@@ -270,7 +270,7 @@ function render() {
       ? renderLiveResultsBlock(submittedState.liveResults)
       : null;
 
-    root.replaceChildren(card, resultsBlock);
+    root.replaceChildren(...[card, resultsBlock].filter(Boolean));
     return;
   }
 
@@ -371,7 +371,7 @@ function render() {
       try {
         const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
         const res = await enqueueOrSend('/api/responses', {
-          id: crypto.randomUUID(), org: orgSlug, answers, demographics,
+          id: crypto.randomUUID(), form: formSlug, answers, demographics,
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
         stage = 'done';
@@ -380,7 +380,7 @@ function render() {
         render();
 
         if (!res.offline && exp.showLiveResults) {
-          fetch(`/api/results?org=${encodeURIComponent(orgSlug)}`).then(r => r.ok ? r.json() : null).then(data => {
+          fetch(`/api/results?form=${encodeURIComponent(formSlug)}`).then(r => r.ok ? r.json() : null).then(data => {
             if (stage === 'done' && submittedState) { submittedState.liveResults = data; render(); }
           }).catch(() => {});
         }
@@ -401,12 +401,12 @@ function render() {
     }
   }, 'Submit Survey');
 
-  const adminHref = orgSlug === 'default' ? '/admin.html' : `/admin.html?org=${encodeURIComponent(orgSlug)}`;
+  const adminHref = formSlug === 'default' ? '/admin.html' : `/admin.html?form=${encodeURIComponent(formSlug)}`;
   const footer = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.5rem;' },
     el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
 
-  root.replaceChildren(header, intro, ...qCards, demoCard, errorBanner, submitBtn, footer);
+  root.replaceChildren(...[header, intro, ...qCards, demoCard, errorBanner, submitBtn, footer].filter(Boolean));
 }
 
 window.addEventListener('online', () => { flushQueue().then(render); });

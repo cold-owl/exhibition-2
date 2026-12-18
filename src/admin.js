@@ -1,20 +1,22 @@
 import QRCode from 'qrcode';
 
 const root = document.getElementById('admin-app');
-const urlOrg = new URLSearchParams(location.search).get('org') || '';
+const urlForm = new URLSearchParams(location.search).get('form') || new URLSearchParams(location.search).get('org') || '';
 
 let authed = false;
-let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'experience' | 'tools' | 'team' | 'companies'
+let authMode = 'login'; // 'login' | 'signup'
+let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'experience' | 'tools' | 'oversee'
 let stats = null;
-let teamList = [];
-let superData = null;
-let activeOrgCode = urlOrg;
+let superOverview = null;
+let activeFormSlug = urlForm;
 let draftSurvey = null;
 let draftWelcome = null;
 let draftExp = null;
 let versionFilter = '';
 let paused = false;
-let qrModalMode = null;
+let qrModalMode = null; // null | 'visitor' | 'kiosk'
+let qrTargetForm = null;
+let showNewFormModal = false;
 let statusMsg = '';
 
 function el(tag, attrs = {}, children = []) {
@@ -35,39 +37,48 @@ function applyTheme(exp) {
   document.documentElement.dataset.theme = exp?.themePreset || 'cyber';
 }
 
-function orgQuery(extra = '') {
-  const params = new URLSearchParams();
-  if (activeOrgCode) params.set('org', activeOrgCode);
+function formQuery(extra = '') {
+  const p = new URLSearchParams();
+  if (activeFormSlug) p.set('form', activeFormSlug);
   if (extra) {
-    for (const [k, v] of new URLSearchParams(extra)) params.set(k, v);
+    for (const [k, v] of new URLSearchParams(extra)) p.set(k, v);
   }
-  const s = params.toString();
+  const s = p.toString();
   return s ? `?${s}` : '';
+}
+
+function formUrl(slug, kiosk = false) {
+  const q = [];
+  if (slug && slug !== 'default') q.push(`form=${encodeURIComponent(slug)}`);
+  if (kiosk) q.push('kiosk=1');
+  return `${location.origin}/${q.length ? `?${q.join('&')}` : ''}`;
 }
 
 async function fetchStats() {
   try {
-    const res = await fetch(`/api/admin/stats${orgQuery(versionFilter ? `version=${encodeURIComponent(versionFilter)}` : '')}`);
+    const res = await fetch(`/api/admin/stats${formQuery(versionFilter ? `version=${encodeURIComponent(versionFilter)}` : '')}`);
     if (res.status === 401) { authed = false; render(); return; }
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
       root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
-        el('h2', {}, 'Server Error'),
-        el('p', { class: 'muted' }, d.error || `API returned HTTP ${res.status}`),
+        el('h2', {}, 'Notice'),
+        el('p', { class: 'muted' }, d.error || `Server returned HTTP ${res.status}`),
         el('div', { class: 'row', style: 'margin-top:1rem;' }, [
           el('button', { class: 'primary', onclick: fetchStats }, 'Retry'),
-          el('button', { onclick: () => { authed = false; render(); } }, 'Go to Login')
+          el('button', { onclick: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); } }, 'Back to Login')
         ])
       ]));
       return;
     }
     authed = true;
     stats = await res.json();
-    activeOrgCode = stats.org.slug;
-    if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
-    if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
-    if (!draftExp) draftExp = structuredClone(stats.experience);
-    applyTheme(draftExp || stats.experience);
+    if (!stats.needsFirstForm && stats.form) {
+      activeFormSlug = stats.form.slug;
+      if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
+      if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
+      if (!draftExp) draftExp = structuredClone(stats.experience);
+      applyTheme(draftExp || stats.experience);
+    }
     render();
   } catch (err) {
     root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
@@ -78,14 +89,9 @@ async function fetchStats() {
   }
 }
 
-async function fetchTeam() {
-  const res = await fetch(`/api/admin/team${orgQuery()}`);
-  if (res.ok) { teamList = (await res.json()).admins || []; render(); }
-}
-
-async function fetchSuperData() {
-  const res = await fetch('/api/super/orgs');
-  if (res.ok) { superData = await res.json(); render(); }
+async function fetchSuperOverview() {
+  const res = await fetch('/api/super/overview');
+  if (res.ok) { superOverview = await res.json(); render(); }
 }
 
 function aggLookup(metric, option) {
@@ -94,8 +100,8 @@ function aggLookup(metric, option) {
 }
 
 async function resetAllData() {
-  if (!confirm(`Reset all responses, QR starts, and chart counts to 0 for "${stats.org.name}"?`)) return;
-  const res = await fetch(`/api/admin/responses${orgQuery()}`, { method: 'DELETE' });
+  if (!confirm(`Reset all responses, QR starts, and chart counts to 0 for "${stats.form.name}"?`)) return;
+  const res = await fetch(`/api/admin/responses${formQuery()}`, { method: 'DELETE' });
   if (!res.ok) {
     statusMsg = `Error: ${(await res.json().catch(() => ({}))).error || 'Could not reset data'}`;
     render(); return;
@@ -105,10 +111,10 @@ async function resetAllData() {
 }
 
 function resetBuilderToDefault() {
-  if (!confirm('Replace your current draft with the original 5 Sports & Society questions?')) return;
+  if (!confirm('Replace your current draft with the original 5 starter questions?')) return;
   draftSurvey = {
     ...draftSurvey,
-    title: `${stats.org.name} Survey`,
+    title: `${stats.form.name} Survey`,
     subtitle: 'Share your thoughts in under 60 seconds',
     questions: [
       { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'], condition: null },
@@ -122,10 +128,10 @@ function resetBuilderToDefault() {
   render();
 }
 
-function renderLogin() {
-  const orgIn = el('input', { type: 'text', placeholder: 'Company Code (optional for Super Admin)', value: urlOrg });
-  const userIn = el('input', { type: 'text', placeholder: 'Username / Email (blank for Super Admin)', autocomplete: 'username' });
-  const pwIn = el('input', { type: 'password', placeholder: 'Password', autocomplete: 'current-password' });
+function renderAuth() {
+  const userIn = el('input', { type: 'text', placeholder: 'Username (e.g. rahul, or superadmin)', autocomplete: 'username' });
+  const pwIn = el('input', { type: 'password', placeholder: 'Password (min 6 chars)', autocomplete: authMode === 'signup' ? 'new-password' : 'current-password' });
+  const pw2In = authMode === 'signup' ? el('input', { type: 'password', placeholder: 'Confirm Password', autocomplete: 'new-password' }) : null;
   const err = el('p', { style: 'color:#f43f5e; display:none;' });
 
   const form = el('form', {
@@ -133,31 +139,72 @@ function renderLogin() {
     style: 'max-width:440px; margin: 3.5rem auto;',
     onsubmit: async e => {
       e.preventDefault();
-      const res = await fetch('/api/admin/login', {
+      if (authMode === 'signup' && pwIn.value !== pw2In.value) {
+        err.textContent = 'Passwords do not match'; err.style.display = 'block'; return;
+      }
+      const endpoint = authMode === 'signup' ? '/api/admin/signup' : '/api/admin/login';
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orgCode: orgIn.value, username: userIn.value, password: pwIn.value })
+        body: JSON.stringify({ username: userIn.value, password: pwIn.value })
       });
       if (res.ok) {
         draftSurvey = null; draftWelcome = null; draftExp = null;
-        activeOrgCode = orgIn.value.trim().toLowerCase() || urlOrg;
         await fetchStats();
       } else {
         const d = await res.json().catch(() => ({}));
-        err.textContent = d.error || 'Invalid credentials';
+        err.textContent = d.error || 'Authentication failed';
         err.style.display = 'block';
       }
     }
   }, [
-    el('h1', {}, 'Organizer Login'),
-    el('p', { class: 'muted' }, 'Company Admins: enter Company Code, Username & Password. Platform Owner: enter Super Admin Password only.'),
-    el('div', { style: 'margin-top:0.65rem;' }, orgIn),
-    el('div', { style: 'margin-top:0.65rem;' }, userIn),
+    el('div', { class: 'tabs', style: 'margin-bottom:1rem;' }, [
+      el('button', { type: 'button', class: `tab sm ${authMode === 'login' ? 'active' : ''}`, style: 'flex:1;', onclick: () => { authMode = 'login'; render(); } }, 'Sign In'),
+      el('button', { type: 'button', class: `tab sm ${authMode === 'signup' ? 'active' : ''}`, style: 'flex:1;', onclick: () => { authMode = 'signup'; render(); } }, 'Sign Up')
+    ]),
+    el('h1', {}, authMode === 'signup' ? 'Create Admin Account' : 'Admin Sign In'),
+    el('p', { class: 'muted' }, authMode === 'signup'
+      ? 'Pick any username and password to create & manage your own school exhibition forms.'
+      : 'Sign in with your username & password (or superadmin + master password).'),
+    el('div', { style: 'margin-top:0.75rem;' }, userIn),
     el('div', { style: 'margin-top:0.65rem;' }, pwIn),
+    pw2In ? el('div', { style: 'margin-top:0.65rem;' }, pw2In) : null,
     err,
-    el('button', { type: 'submit', class: 'primary', style: 'width:100%; margin-top:0.95rem;' }, 'Sign In')
+    el('button', { type: 'submit', class: 'primary', style: 'width:100%; margin-top:0.95rem;' }, authMode === 'signup' ? 'Create Account & Start' : 'Sign In')
   ]);
   root.replaceChildren(form);
+}
+
+function renderFirstFormPrompt() {
+  const nameIn = el('input', { type: 'text', placeholder: 'School / Exhibition Name (e.g. DPS Science Fair)' });
+  const slugIn = el('input', { type: 'text', placeholder: 'Short URL code (e.g. dps-fair)' });
+  const err = el('p', { style: 'color:#f43f5e; display:none;' });
+
+  root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
+    el('div', { class: 'row between' }, [
+      el('span', { class: 'badge ok' }, `Signed in as @${stats.session.username}`),
+      el('button', { class: 'sm', onclick: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); } }, 'Logout')
+    ]),
+    el('h1', { style: 'margin-top:0.75rem;' }, 'Create Your First Exhibition Form'),
+    el('p', { class: 'muted' }, 'Each school or booth gets its own link and QR code. You can customize everything next.'),
+    el('div', { style: 'margin-top:0.75rem;' }, nameIn),
+    el('div', { style: 'margin-top:0.65rem;' }, slugIn),
+    err,
+    el('button', {
+      class: 'primary', style: 'width:100%; margin-top:1rem;',
+      onclick: async () => {
+        const res = await fetch('/api/admin/forms', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: nameIn.value, slug: slugIn.value })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) { err.textContent = d.error || 'Could not create form'; err.style.display = 'block'; return; }
+        activeFormSlug = d.form.slug;
+        draftSurvey = null; draftWelcome = null; draftExp = null;
+        await fetchStats();
+      }
+    }, 'Create Exhibition Form')
+  ]));
 }
 
 function renderAnalytics() {
@@ -271,7 +318,7 @@ function renderWelcomeEditor() {
         el('button', {
           class: 'primary',
           onclick: async () => {
-            const res = await fetch(`/api/admin/welcome${orgQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftWelcome) });
+            const res = await fetch(`/api/admin/welcome${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftWelcome) });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) statusMsg = `Error: ${d.error || 'Could not save'}`;
             else { draftWelcome = structuredClone(d.welcome); statusMsg = 'Welcome page updated live!'; await fetchStats(); return; }
@@ -285,9 +332,7 @@ function renderWelcomeEditor() {
 }
 
 function renderExperienceEditor() {
-  const presets = [
-    ['cyber', 'Cyber Neon'], ['emerald', 'Emerald Gold'], ['sunset', 'Sunset Heat'], ['royal', 'Royal Blue'], ['daylight', 'Daylight Light']
-  ];
+  const presets = [['cyber', 'Cyber Neon'], ['emerald', 'Emerald Gold'], ['sunset', 'Sunset Heat'], ['royal', 'Royal Blue'], ['daylight', 'Daylight Light']];
   const previewHost = el('div', { class: 'preview-frame' });
   const updatePreview = () => {
     applyTheme(draftExp);
@@ -317,11 +362,11 @@ function renderExperienceEditor() {
 
   return el('div', { class: 'grid-2' }, [
     el('div', { class: 'card' }, [
-      el('h3', {}, 'Theme & Branding'),
+      el('h3', {}, 'Theme & School Branding'),
       el('div', { class: 'row', style: 'margin-top:0.45rem;' }, presets.map(([id, label]) =>
         el('button', { type: 'button', class: `sm ${draftExp.themePreset === id ? 'primary' : ''}`, onclick: () => { draftExp.themePreset = id; render(); } }, label)
       )),
-      field('Organization / Booth Name', draftExp.brandName, v => { draftExp.brandName = v; }, 'e.g. Acme Booth #4'),
+      field('School / Booth Name', draftExp.brandName, v => { draftExp.brandName = v; }, 'e.g. St. Xavier Science Booth'),
       field('Logo Image URL (https://...)', draftExp.logoUrl, v => { draftExp.logoUrl = v; }, 'https://example.com/logo.png'),
       el('hr', { style: 'border:0; border-top:1px solid var(--border); margin:1.1rem 0;' }),
       el('div', { class: 'row between' }, [
@@ -335,7 +380,7 @@ function renderExperienceEditor() {
         el('button', {
           class: 'primary',
           onclick: async () => {
-            const res = await fetch(`/api/admin/experience${orgQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftExp) });
+            const res = await fetch(`/api/admin/experience${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftExp) });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) statusMsg = `Error: ${d.error || 'Could not save'}`;
             else { draftExp = structuredClone(d.experience); applyTheme(draftExp); statusMsg = 'Theme & branding saved live!'; await fetchStats(); return; }
@@ -349,6 +394,8 @@ function renderExperienceEditor() {
 }
 
 function renderBuilder() {
+  const fNameIn = el('input', { type: 'text', value: stats.form.name });
+  const fSlugIn = el('input', { type: 'text', value: stats.form.slug });
   const titleIn = el('input', { type: 'text', value: draftSurvey.title, oninput: e => { draftSurvey.title = e.target.value; updatePreview(); } });
   const subIn = el('input', { type: 'text', value: draftSurvey.subtitle, oninput: e => { draftSurvey.subtitle = e.target.value; updatePreview(); } });
 
@@ -443,6 +490,37 @@ function renderBuilder() {
 
   return el('div', { class: 'grid-2' }, [
     el('div', {}, [
+      el('div', { class: 'card' }, [
+        el('h3', {}, 'Exhibition Name & Link'),
+        el('label', { class: 'muted' }, 'School / Exhibition Name'), fNameIn,
+        el('label', { class: 'muted', style: 'margin-top:0.5rem; display:block;' }, 'Custom URL Code (?form=...)'), fSlugIn,
+        el('div', { class: 'row', style: 'margin-top:0.65rem;' }, [
+          el('button', {
+            class: 'sm primary',
+            onclick: async () => {
+              const res = await fetch('/api/admin/forms', {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: stats.form.id, name: fNameIn.value, slug: fSlugIn.value })
+              });
+              const d = await res.json().catch(() => ({}));
+              if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
+              activeFormSlug = d.form.slug;
+              statusMsg = `Renamed to "${d.form.name}" (Link: /?form=${d.form.slug})`;
+              await fetchStats();
+            }
+          }, 'Save Name & Link'),
+          stats.form.id !== 'default' ? el('button', {
+            class: 'sm danger',
+            onclick: async () => {
+              if (!confirm(`Delete form "${stats.form.name}" and all its responses?`)) return;
+              await fetch(`/api/admin/forms?id=${encodeURIComponent(stats.form.id)}`, { method: 'DELETE' });
+              activeFormSlug = ''; draftSurvey = null; draftWelcome = null; draftExp = null; tab = 'analytics';
+              statusMsg = 'Form deleted.';
+              await fetchStats();
+            }
+          }, 'Delete Form') : null
+        ])
+      ]),
       el('div', { class: 'card' }, [el('h3', {}, 'Survey Header'), el('label', { class: 'muted' }, 'Title'), titleIn, el('label', { class: 'muted', style: 'margin-top:0.5rem; display:block;' }, 'Subtitle'), subIn]),
       ...qEditors,
       el('div', { class: 'row' }, [
@@ -450,7 +528,7 @@ function renderBuilder() {
         el('button', {
           class: 'primary',
           onclick: async () => {
-            const res = await fetch(`/api/admin/survey${orgQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftSurvey) });
+            const res = await fetch(`/api/admin/survey${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftSurvey) });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) statusMsg = `Error: ${d.error || 'Could not save'}`;
             else { statusMsg = `Published Survey v${d.version}!`; versionFilter = ''; draftSurvey = null; await fetchStats(); return; }
@@ -465,23 +543,28 @@ function renderBuilder() {
 }
 
 function renderTools() {
+  const vUrl = formUrl(stats.form.slug, false);
+  const kUrl = formUrl(stats.form.slug, true);
   return el('div', { class: 'grid-2' }, [
     el('div', { class: 'card' }, [
-      el('h3', {}, 'QR Code & Kiosk Posters'),
-      el('p', { class: 'muted' }, `Generates QR codes locked specifically to "${stats.org.name}".`),
+      el('h3', {}, 'Unique Links & QR Codes'),
+      el('p', { class: 'muted' }, `Dedicated link for "${stats.form.name}":`),
+      el('p', { style: 'word-break:break-all; font-size:0.88rem;' }, vUrl),
       el('div', { class: 'row', style: 'margin-top:0.75rem;' }, [
-        el('button', { class: 'primary', onclick: () => { qrModalMode = 'visitor'; render(); } }, 'Visitor QR Poster'),
-        el('button', { onclick: () => { qrModalMode = 'kiosk'; render(); } }, 'Kiosk Mode QR')
+        el('button', { class: 'primary', onclick: () => { qrTargetForm = stats.form; qrModalMode = 'visitor'; render(); } }, 'Visitor QR Poster'),
+        el('button', { onclick: () => { qrTargetForm = stats.form; qrModalMode = 'kiosk'; render(); } }, 'Kiosk QR Poster'),
+        el('button', { class: 'sm', onclick: () => { navigator.clipboard?.writeText(vUrl); statusMsg = 'Link copied!'; render(); } }, 'Copy Link'),
+        el('button', { class: 'sm', onclick: () => { navigator.clipboard?.writeText(kUrl); statusMsg = 'Kiosk link copied!'; render(); } }, 'Copy Kiosk Link')
       ])
     ]),
     el('div', { class: 'card' }, [
       el('h3', {}, 'Testing & Reset'),
-      el('p', { class: 'muted' }, 'Simulate responses or reset this company’s data back to 0.'),
+      el('p', { class: 'muted' }, 'Simulate responses or reset this form’s data back to 0.'),
       el('div', { class: 'row', style: 'margin-top:0.75rem;' }, [
         el('button', {
           onclick: async () => {
             statusMsg = 'Simulating 25 responses…'; render();
-            const res = await fetch(`/api/admin/simulate${orgQuery()}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: 25 }) });
+            const res = await fetch(`/api/admin/simulate${formQuery()}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: 25 }) });
             statusMsg = res.ok ? 'Added 25 simulated responses!' : 'Simulation failed.';
             await fetchStats();
           }
@@ -492,136 +575,126 @@ function renderTools() {
   ]);
 }
 
-function renderTeam() {
-  const userIn = el('input', { type: 'text', placeholder: 'Username or Email (e.g. priya)' });
-  const nameIn = el('input', { type: 'text', placeholder: 'Full Name (e.g. Priya Sharma)' });
-  const pwIn = el('input', { type: 'password', placeholder: 'Password (min 6 chars)' });
-  const roleSel = el('select', {}, [
-    el('option', { value: 'admin' }, 'Admin (Full Edit + Team)'),
-    el('option', { value: 'viewer' }, 'Viewer (Read-Only Analytics & CSV)')
+function renderOverseeAll() {
+  if (!superOverview) return el('div', { class: 'card' }, 'Loading oversight dashboard…');
+  const { totals, forms, admins, logs } = superOverview;
+
+  const kpis = el('div', { class: 'grid-kpi' }, [
+    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Total Forms'), el('div', { class: 'kpi-val' }, String(totals.total_forms))]),
+    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Total Admins'), el('div', { class: 'kpi-val' }, String(totals.total_admins))]),
+    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'All QR Starts'), el('div', { class: 'kpi-val' }, String(totals.total_starts))]),
+    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'All Responses'), el('div', { class: 'kpi-val' }, String(totals.total_responses))])
   ]);
 
-  return el('div', { class: 'grid-2' }, [
-    el('div', { class: 'card' }, [
-      el('h3', {}, `Add Admin to "${stats.org.name}"`),
-      el('p', { class: 'muted' }, `They will sign in with Company Code: "${stats.org.slug}"`),
-      el('div', { style: 'margin-top:0.65rem;' }, userIn),
-      el('div', { style: 'margin-top:0.55rem;' }, nameIn),
-      el('div', { style: 'margin-top:0.55rem;' }, pwIn),
-      el('div', { style: 'margin-top:0.55rem;' }, roleSel),
-      el('button', {
-        class: 'primary', style: 'margin-top:0.85rem; width:100%;',
-        onclick: async () => {
-          const res = await fetch(`/api/admin/team${orgQuery()}`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: userIn.value, name: nameIn.value, password: pwIn.value, role: roleSel.value })
-          });
-          const d = await res.json().catch(() => ({}));
-          if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
-          statusMsg = `Added ${d.admin.username} (${d.admin.role})!`;
-          await fetchTeam();
-        }
-      }, 'Create Team Admin')
-    ]),
-    el('div', { class: 'card' }, [
-      el('h3', {}, 'Current Team Members'),
-      teamList.length === 0 ? el('p', { class: 'muted' }, 'No company admins created yet (Super Admin only).') : null,
-      ...teamList.map(a => el('div', { class: 'row between', style: 'padding:0.65rem 0; border-bottom:1px solid var(--border);' }, [
-        el('div', {}, [
-          el('strong', {}, a.name),
-          el('div', { class: 'muted' }, `@${a.username} • ${a.role.toUpperCase()}`)
-        ]),
+  const formsCard = el('div', { class: 'card' }, [
+    el('h3', {}, 'All School / Exhibition Forms'),
+    ...forms.map(f => {
+      const rate = f.starts_count ? Math.min(100, Math.round((f.responses_count / f.starts_count) * 100)) : 0;
+      return el('div', { style: 'padding:0.75rem 0; border-bottom:1px solid var(--border);' }, [
+        el('div', { class: 'row between' }, [
+          el('div', {}, [
+            el('strong', {}, f.name),
+            el('div', { class: 'muted', style: 'font-size:0.84rem;' },
+              `Owner: @${f.owner_username} • Link: /?form=${f.slug} • ${f.responses_count} responses / ${f.starts_count} starts (${rate}%)`)
+          ]),
+          el('div', { class: 'row' }, [
+            el('a', { class: 'btn sm', href: formUrl(f.slug), target: '_blank' }, 'Open ↗'),
+            el('button', { class: 'sm', onclick: () => { qrTargetForm = f; qrModalMode = 'visitor'; render(); } }, 'QR'),
+            el('button', {
+              class: 'sm primary',
+              onclick: async () => {
+                activeFormSlug = f.slug; versionFilter = '';
+                draftSurvey = null; draftWelcome = null; draftExp = null;
+                tab = 'analytics';
+                await fetchStats();
+              }
+            }, 'Inspect')
+          ])
+        ])
+      ]);
+    })
+  ]);
+
+  const adminsCard = el('div', { class: 'card' }, [
+    el('h3', {}, 'All Signed-Up Admins'),
+    admins.length === 0 ? el('p', { class: 'muted' }, 'No admins have signed up yet.') : null,
+    ...admins.map(a => el('div', { class: 'row between', style: 'padding:0.65rem 0; border-bottom:1px solid var(--border);' }, [
+      el('div', {}, [
+        el('strong', {}, `@${a.username}`),
+        el('span', { class: `badge ${a.active ? 'ok' : 'warn'}`, style: 'margin-left:0.5rem;' }, a.active ? 'Active' : 'Disabled'),
+        el('div', { class: 'muted', style: 'font-size:0.82rem;' }, `${a.form_count} forms • Last login: ${a.last_login_at ? a.last_login_at.slice(0, 16).replace('T', ' ') : '—'}`)
+      ]),
+      el('div', { class: 'row' }, [
+        el('button', {
+          class: 'sm',
+          onclick: async () => {
+            await fetch('/api/super/admin-toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.id }) });
+            await fetchSuperOverview();
+          }
+        }, a.active ? 'Disable' : 'Enable'),
         el('button', {
           class: 'sm danger',
           onclick: async () => {
-            if (!confirm(`Remove admin "${a.username}"?`)) return;
-            const res = await fetch(`/api/admin/team${orgQuery(`id=${encodeURIComponent(a.id)}`)}`, { method: 'DELETE' });
-            const d = await res.json().catch(() => ({}));
-            if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
-            await fetchTeam();
+            if (!confirm(`Delete admin @${a.username}?`)) return;
+            await fetch(`/api/super/admins?id=${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+            await fetchSuperOverview();
           }
-        }, 'Remove')
-      ]))
-    ])
+        }, 'Delete')
+      ])
+    ]))
   ]);
+
+  const logsCard = el('div', { class: 'card' }, [
+    el('h3', {}, 'Live Admin Activity Log'),
+    logs.length === 0 ? el('p', { class: 'muted' }, 'No admin activity logged yet.') : null,
+    ...logs.map(l => el('div', { style: 'padding:0.5rem 0; border-bottom:1px solid var(--border); font-size:0.88rem;' }, [
+      el('strong', {}, `@${l.username}`),
+      el('span', {}, ` — ${l.action}`),
+      l.form_name ? el('span', { class: 'muted' }, ` on "${l.form_name}"`) : null,
+      l.details ? el('span', { class: 'muted' }, ` (${l.details})`) : null,
+      el('div', { class: 'muted', style: 'font-size:0.76rem;' }, l.created_at.slice(0, 19).replace('T', ' ') + ' UTC')
+    ]))
+  ]);
+
+  return el('div', {}, [kpis, formsCard, el('div', { class: 'grid-2' }, [adminsCard, logsCard])]);
 }
 
-function renderCompanies() {
-  const cName = el('input', { type: 'text', placeholder: 'Company Name (e.g. Acme Tech Expo)' });
-  const cSlug = el('input', { type: 'text', placeholder: 'Company Code / Slug (e.g. acme)' });
-  const aUser = el('input', { type: 'text', placeholder: 'First Admin Username (optional, e.g. rahul)' });
-  const aPass = el('input', { type: 'password', placeholder: 'First Admin Password (min 6 chars)' });
+function renderNewFormModal() {
+  const nameIn = el('input', { type: 'text', placeholder: 'School / Exhibition Name (e.g. St. Marys Fair)' });
+  const slugIn = el('input', { type: 'text', placeholder: 'URL Code (e.g. st-marys)' });
+  const err = el('p', { style: 'color:#f43f5e; display:none;' });
 
-  const orgs = superData?.orgs || [];
-  const admins = superData?.admins || [];
-
-  return el('div', { class: 'grid-2' }, [
-    el('div', { class: 'card' }, [
-      el('h3', {}, 'Create New Company'),
-      el('p', { class: 'muted' }, 'Each company gets its own isolated survey, theme, welcome page, analytics, and QR code.'),
-      el('div', { style: 'margin-top:0.65rem;' }, cName),
-      el('div', { style: 'margin-top:0.55rem;' }, cSlug),
-      el('div', { style: 'margin-top:0.55rem;' }, aUser),
-      el('div', { style: 'margin-top:0.55rem;' }, aPass),
+  return el('div', { class: 'modal-backdrop' }, el('div', { class: 'card modal-card', style: 'text-align:left;' }, [
+    el('h2', {}, 'Create New School / Exhibition Form'),
+    el('p', { class: 'muted' }, 'Generates a separate link and QR code for this school or booth.'),
+    el('div', { style: 'margin-top:0.65rem;' }, nameIn),
+    el('div', { style: 'margin-top:0.55rem;' }, slugIn),
+    err,
+    el('div', { class: 'row', style: 'margin-top:1rem; justify-content:flex-end;' }, [
+      el('button', { onclick: () => { showNewFormModal = false; render(); } }, 'Cancel'),
       el('button', {
-        class: 'primary', style: 'margin-top:0.85rem; width:100%;',
+        class: 'primary',
         onclick: async () => {
-          const res = await fetch('/api/super/orgs', {
+          const res = await fetch('/api/admin/forms', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: cName.value, slug: cSlug.value, adminUsername: aUser.value, adminPassword: aPass.value })
+            body: JSON.stringify({ name: nameIn.value, slug: slugIn.value })
           });
           const d = await res.json().catch(() => ({}));
-          if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
-          statusMsg = `Created company "${d.org.name}" (/?org=${d.org.slug})!`;
-          await Promise.all([fetchSuperData(), fetchStats()]);
+          if (!res.ok) { err.textContent = d.error || 'Failed'; err.style.display = 'block'; return; }
+          showNewFormModal = false;
+          activeFormSlug = d.form.slug;
+          versionFilter = ''; draftSurvey = null; draftWelcome = null; draftExp = null;
+          statusMsg = `Created "${d.form.name}" (/?form=${d.form.slug})`;
+          await fetchStats();
         }
-      }, 'Create Company')
-    ]),
-    el('div', { class: 'card' }, [
-      el('h3', {}, `All Companies (${orgs.length})`),
-      ...orgs.map(o => {
-        const orgAdmins = admins.filter(a => a.org_id === o.id);
-        return el('div', { style: 'padding:0.75rem 0; border-bottom:1px solid var(--border);' }, [
-          el('div', { class: 'row between' }, [
-            el('div', {}, [
-              el('strong', {}, o.name),
-              el('div', { class: 'muted' }, `Code: ${o.slug} • ${o.response_count} responses • ${o.admin_count} admins`)
-            ]),
-            el('div', { class: 'row' }, [
-              el('button', {
-                class: 'sm primary',
-                onclick: async () => {
-                  activeOrgCode = o.slug; versionFilter = '';
-                  draftSurvey = null; draftWelcome = null; draftExp = null;
-                  tab = 'analytics';
-                  await fetchStats();
-                }
-              }, 'Manage'),
-              o.id !== 'default' ? el('button', {
-                class: 'sm danger',
-                onclick: async () => {
-                  if (!confirm(`Delete "${o.name}" and ALL its surveys/responses/admins?`)) return;
-                  await fetch(`/api/super/orgs?id=${encodeURIComponent(o.id)}`, { method: 'DELETE' });
-                  if (activeOrgCode === o.slug) activeOrgCode = 'default';
-                  await Promise.all([fetchSuperData(), fetchStats()]);
-                }
-              }, 'Delete') : null
-            ])
-          ]),
-          orgAdmins.length ? el('div', { class: 'muted', style: 'margin-top:0.35rem; font-size:0.82rem;' },
-            `Admins: ${orgAdmins.map(a => `${a.username} (${a.role})`).join(', ')}`) : null
-        ]);
-      })
+      }, 'Create Form')
     ])
-  ]);
+  ]));
 }
 
 function renderQrModal() {
-  const baseOrg = stats.org.slug === 'default' ? '' : `org=${encodeURIComponent(stats.org.slug)}`;
-  const targetUrl = qrModalMode === 'kiosk'
-    ? `${location.origin}/?${[baseOrg, 'kiosk=1'].filter(Boolean).join('&')}`
-    : `${location.origin}/${baseOrg ? `?${baseOrg}` : ''}`;
-
+  const f = qrTargetForm || stats.form;
+  const targetUrl = formUrl(f.slug, qrModalMode === 'kiosk');
   const img = el('img', {
     alt: 'Survey QR Code',
     style: 'margin:1rem auto; display:block; background:#fff; padding:12px; border-radius:14px; width:260px; height:260px;'
@@ -636,45 +709,43 @@ function renderQrModal() {
     qrLib.toDataURL(targetUrl, { width: 520, margin: 4, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } })
       .then(dataUrl => {
         img.src = dataUrl; dlBtn.disabled = false;
-        dlBtn.onclick = () => { const a = document.createElement('a'); a.download = `${stats.org.slug}-${qrModalMode}-qr.png`; a.href = dataUrl; a.click(); };
+        dlBtn.onclick = () => { const a = document.createElement('a'); a.download = `${f.slug}-${qrModalMode}-qr.png`; a.href = dataUrl; a.click(); };
       })
       .catch(err => { errBox.textContent = `QR error: ${err?.message || 'Failed'}`; errBox.style.display = 'block'; });
   }
 
   return el('div', { class: 'modal-backdrop' }, el('div', { class: 'card modal-card' }, [
-    el('h2', {}, stats.latestSurvey.title),
+    el('h2', {}, f.name),
     el('div', { class: 'row no-print', style: 'justify-content:center; margin:0.5rem 0;' }, [
       el('button', { class: `sm ${qrModalMode === 'visitor' ? 'primary' : ''}`, onclick: () => { qrModalMode = 'visitor'; render(); } }, 'Visitor QR'),
       el('button', { class: `sm ${qrModalMode === 'kiosk' ? 'primary' : ''}`, onclick: () => { qrModalMode = 'kiosk'; render(); } }, 'Kiosk QR')
     ]),
-    el('p', { class: 'muted' }, `${stats.org.name} • ${qrModalMode === 'kiosk' ? 'Kiosk auto-reset' : 'Visitor scan'}`),
+    el('p', { class: 'muted' }, qrModalMode === 'kiosk' ? 'Kiosk Tablet (auto-resets after submit)' : 'Scan to open this exhibition form'),
     img, errBox,
     el('p', { class: 'muted', style: 'word-break:break-all; font-size:0.8rem;' }, targetUrl),
     el('div', { class: 'row no-print', style: 'justify-content:center; margin-top:1rem;' }, [
       el('button', { class: 'primary', onclick: () => window.print() }, 'Print Poster'),
       dlBtn,
-      el('button', { onclick: () => { qrModalMode = null; render(); } }, 'Close')
+      el('button', { onclick: () => { qrModalMode = null; qrTargetForm = null; render(); } }, 'Close')
     ])
   ]));
 }
 
 function render() {
-  if (!authed) return renderLogin();
+  if (!authed) return renderAuth();
   if (!stats) return;
+  if (stats.needsFirstForm) return renderFirstFormPrompt();
 
-  const canEdit = stats.session.role === 'super' || stats.session.role === 'admin';
   const isSuper = stats.session.role === 'super';
-  const visitorHref = stats.org.slug === 'default' ? '/' : `/?org=${encodeURIComponent(stats.org.slug)}`;
 
-  const orgSwitcher = isSuper ? el('select', {
+  const formSwitcher = el('select', {
     style: 'width:auto; min-height:40px;',
     onchange: async e => {
-      activeOrgCode = e.target.value; versionFilter = '';
+      activeFormSlug = e.target.value; versionFilter = '';
       draftSurvey = null; draftWelcome = null; draftExp = null;
       await fetchStats();
-      if (tab === 'team') await fetchTeam();
     }
-  }, stats.orgs.map(o => el('option', { value: o.slug, selected: o.slug === stats.org.slug ? 'selected' : null }, `Company: ${o.name}`))) : null;
+  }, stats.forms.map(f => el('option', { value: f.slug, selected: f.slug === stats.form.slug ? 'selected' : null }, `Form: ${f.name}`)));
 
   const vSelect = el('select', {
     style: 'width:auto; min-height:40px;',
@@ -686,17 +757,18 @@ function render() {
 
   const topBar = el('div', { class: 'row between no-print', style: 'margin-bottom:1rem;' }, [
     el('div', {}, [
-      el('h1', {}, stats.org.name),
+      el('h1', {}, stats.form.name),
       el('div', { class: 'row', style: 'gap:0.45rem;' }, [
         el('span', { class: 'badge ok' }, paused ? 'Live Paused' : '● Live (4s)'),
-        el('span', { class: 'badge' }, `${stats.session.name} (${stats.session.role})`)
+        el('span', { class: 'badge' }, `@${stats.session.username}${isSuper ? ' (Super)' : ''}`)
       ])
     ]),
     el('div', { class: 'row no-present' }, [
-      orgSwitcher,
+      formSwitcher,
+      el('button', { class: 'sm primary', onclick: () => { showNewFormModal = true; render(); } }, '+ New Form'),
       vSelect,
-      el('a', { class: 'btn sm', href: visitorHref }, '← Visitor Page'),
-      el('button', { class: 'sm', onclick: () => { qrModalMode = 'visitor'; render(); } }, 'QR Code'),
+      el('a', { class: 'btn sm', href: formUrl(stats.form.slug) }, '← View Form'),
+      el('button', { class: 'sm', onclick: () => { qrTargetForm = stats.form; qrModalMode = 'visitor'; render(); } }, 'QR Code'),
       el('button', { class: 'sm', onclick: () => { paused = !paused; render(); } }, paused ? 'Resume' : 'Pause'),
       el('button', {
         class: 'sm',
@@ -706,26 +778,25 @@ function render() {
           else document.exitFullscreen?.().catch(() => {});
         }
       }, 'Present'),
-      el('a', { class: 'btn sm', href: `/api/admin/export${orgQuery(`version=${encodeURIComponent(stats.activeVersionFilter)}`)}` }, 'Export CSV'),
-      canEdit ? el('button', { class: 'sm danger', onclick: resetAllData }, 'Reset Data') : null,
+      el('a', { class: 'btn sm', href: `/api/admin/export${formQuery(`version=${encodeURIComponent(stats.activeVersionFilter)}`)}` }, 'Export CSV'),
+      el('button', { class: 'sm danger', onclick: resetAllData }, 'Reset Data'),
       el('button', { class: 'sm', onclick: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); } }, 'Logout')
     ])
   ]);
 
-  const tabItems = [['analytics', 'Live Analytics']];
-  if (canEdit) {
-    tabItems.push(['welcome', 'Welcome Page'], ['builder', 'Question Builder'], ['experience', 'Theme & Experience'], ['tools', 'QR & Testing'], ['team', 'Team']);
-  }
-  if (isSuper) tabItems.push(['companies', 'Companies']);
+  const tabItems = [
+    ['analytics', 'Live Analytics'],
+    ['welcome', 'Welcome Page'],
+    ['builder', 'Question Builder'],
+    ['experience', 'Theme & Branding'],
+    ['tools', 'Links, QR & Reset']
+  ];
+  if (isSuper) tabItems.push(['oversee', 'Oversee All']);
 
   const tabs = el('div', { class: 'tabs no-present no-print' }, tabItems.map(([id, lbl]) =>
     el('button', {
       class: `tab sm ${tab === id ? 'active' : ''}`,
-      onclick: async () => {
-        tab = id; render();
-        if (id === 'team') await fetchTeam();
-        if (id === 'companies') await fetchSuperData();
-      }
+      onclick: async () => { tab = id; render(); if (id === 'oversee') await fetchSuperOverview(); }
     }, lbl)
   ));
 
@@ -739,14 +810,20 @@ function render() {
     : tab === 'builder' ? renderBuilder()
     : tab === 'experience' ? renderExperienceEditor()
     : tab === 'tools' ? renderTools()
-    : tab === 'team' ? renderTeam()
-    : renderCompanies();
+    : renderOverseeAll();
 
-  root.replaceChildren(topBar, tabs, notice, body, qrModalMode ? renderQrModal() : null);
+  root.replaceChildren(...[
+    topBar, tabs, notice, body,
+    qrModalMode ? renderQrModal() : null,
+    showNewFormModal ? renderNewFormModal() : null
+  ].filter(Boolean));
 }
 
 setInterval(() => {
-  if (authed && tab === 'analytics' && !paused && !document.hidden && !qrModalMode) fetchStats();
+  if (authed && !paused && !document.hidden && !qrModalMode && !showNewFormModal) {
+    if (tab === 'analytics') fetchStats();
+    else if (tab === 'oversee') fetchSuperOverview();
+  }
 }, 4000);
 
 fetchStats();
