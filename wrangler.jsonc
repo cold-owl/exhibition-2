@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "exhibition-survey",
+  "name": "exhibition-2",
   "main": "./worker/index.js",
   "compatibility_date": "2026-12-17",
   "assets": {
