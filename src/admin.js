@@ -5,18 +5,20 @@ const urlForm = new URLSearchParams(location.search).get('form') || new URLSearc
 
 let authed = false;
 let authMode = 'login'; // 'login' | 'signup'
-let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'experience' | 'tools' | 'oversee'
+let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'experience' | 'tools' | 'account' | 'oversee'
 let stats = null;
 let superOverview = null;
 let activeFormSlug = urlForm;
 let draftSurvey = null;
 let draftWelcome = null;
 let draftExp = null;
+let draftDefaultPage = null;
 let versionFilter = '';
 let paused = false;
-let qrModalMode = null; // null | 'visitor' | 'kiosk'
+let qrModalMode = null;
 let qrTargetForm = null;
 let showNewFormModal = false;
+let editingAdmin = null;
 let statusMsg = '';
 
 function el(tag, attrs = {}, children = []) {
@@ -48,10 +50,9 @@ function formQuery(extra = '') {
 }
 
 function formUrl(slug, kiosk = false) {
-  const q = [];
-  if (slug && slug !== 'default') q.push(`form=${encodeURIComponent(slug)}`);
+  const q = [`form=${encodeURIComponent(slug)}`];
   if (kiosk) q.push('kiosk=1');
-  return `${location.origin}/${q.length ? `?${q.join('&')}` : ''}`;
+  return `${location.origin}/?${q.join('&')}`;
 }
 
 async function fetchStats() {
@@ -91,7 +92,11 @@ async function fetchStats() {
 
 async function fetchSuperOverview() {
   const res = await fetch('/api/super/overview');
-  if (res.ok) { superOverview = await res.json(); render(); }
+  if (res.ok) {
+    superOverview = await res.json();
+    if (!draftDefaultPage) draftDefaultPage = structuredClone(superOverview.defaultPage);
+    render();
+  }
 }
 
 function aggLookup(metric, option) {
@@ -129,7 +134,7 @@ function resetBuilderToDefault() {
 }
 
 function renderAuth() {
-  const userIn = el('input', { type: 'text', placeholder: 'Username (e.g. rahul, or superadmin)', autocomplete: 'username' });
+  const userIn = el('input', { type: 'text', placeholder: 'Unique Username (e.g. rahul, or superadmin)', autocomplete: 'username' });
   const pwIn = el('input', { type: 'password', placeholder: 'Password (min 6 chars)', autocomplete: authMode === 'signup' ? 'new-password' : 'current-password' });
   const pw2In = authMode === 'signup' ? el('input', { type: 'password', placeholder: 'Confirm Password', autocomplete: 'new-password' }) : null;
   const err = el('p', { style: 'color:#f43f5e; display:none;' });
@@ -149,7 +154,7 @@ function renderAuth() {
         body: JSON.stringify({ username: userIn.value, password: pwIn.value })
       });
       if (res.ok) {
-        draftSurvey = null; draftWelcome = null; draftExp = null;
+        draftSurvey = null; draftWelcome = null; draftExp = null; draftDefaultPage = null;
         await fetchStats();
       } else {
         const d = await res.json().catch(() => ({}));
@@ -164,8 +169,8 @@ function renderAuth() {
     ]),
     el('h1', {}, authMode === 'signup' ? 'Create Admin Account' : 'Admin Sign In'),
     el('p', { class: 'muted' }, authMode === 'signup'
-      ? 'Pick any username and password to create & manage your own school exhibition forms.'
-      : 'Sign in with your username & password (or superadmin + master password).'),
+      ? 'Pick a unique username and password to create & manage your own school exhibition forms.'
+      : 'Sign in with your username & password (default Super Admin username: superadmin).'),
     el('div', { style: 'margin-top:0.75rem;' }, userIn),
     el('div', { style: 'margin-top:0.65rem;' }, pwIn),
     pw2In ? el('div', { style: 'margin-top:0.65rem;' }, pw2In) : null,
@@ -509,11 +514,13 @@ function renderBuilder() {
               await fetchStats();
             }
           }, 'Save Name & Link'),
-          stats.form.id !== 'default' ? el('button', {
+          stats.forms.length > 1 ? el('button', {
             class: 'sm danger',
             onclick: async () => {
               if (!confirm(`Delete form "${stats.form.name}" and all its responses?`)) return;
-              await fetch(`/api/admin/forms?id=${encodeURIComponent(stats.form.id)}`, { method: 'DELETE' });
+              const res = await fetch(`/api/admin/forms?id=${encodeURIComponent(stats.form.id)}`, { method: 'DELETE' });
+              const d = await res.json().catch(() => ({}));
+              if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
               activeFormSlug = ''; draftSurvey = null; draftWelcome = null; draftExp = null; tab = 'analytics';
               statusMsg = 'Form deleted.';
               await fetchStats();
@@ -575,31 +582,125 @@ function renderTools() {
   ]);
 }
 
+function renderAccountTab() {
+  const newUserIn = el('input', { type: 'text', value: stats.session.username, placeholder: 'Unique Username (3–30 chars)' });
+  const curPwIn = el('input', { type: 'password', placeholder: 'Current Password (required)', autocomplete: 'current-password' });
+  const newPwIn = el('input', { type: 'password', placeholder: 'New Password (optional, min 6 chars)', autocomplete: 'new-password' });
+  const newPw2In = el('input', { type: 'password', placeholder: 'Confirm New Password', autocomplete: 'new-password' });
+
+  return el('div', { class: 'card', style: 'max-width:520px;' }, [
+    el('h3', {}, 'Account Settings'),
+    el('p', { class: 'muted' }, `Signed in as @${stats.session.username} (${stats.session.role === 'super' ? 'Super Admin' : 'Admin'}). Your username must be unique across all admins.`),
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.75rem;' }, 'Username'), newUserIn,
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.65rem;' }, 'Current Password'), curPwIn,
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.65rem;' }, 'New Password (leave blank to keep current)'), newPwIn,
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.65rem;' }, 'Confirm New Password'), newPw2In,
+    el('button', {
+      class: 'primary', style: 'margin-top:1rem; width:100%;',
+      onclick: async () => {
+        if (newPwIn.value && newPwIn.value !== newPw2In.value) {
+          statusMsg = 'Error: New passwords do not match.'; render(); return;
+        }
+        const res = await fetch('/api/admin/account', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            currentPassword: curPwIn.value,
+            newUsername: newUserIn.value,
+            newPassword: newPwIn.value
+          })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) { statusMsg = `Error: ${d.error || 'Could not update account'}`; render(); return; }
+        statusMsg = `Account updated! Signed in as @${d.username}.`;
+        await fetchStats();
+      }
+    }, 'Save Username & Password')
+  ]);
+}
+
 function renderOverseeAll() {
   if (!superOverview) return el('div', { class: 'card' }, 'Loading oversight dashboard…');
-  const { totals, forms, admins, logs } = superOverview;
+  const { totals, forms, admins, logs, defaultPage } = superOverview;
+  const dp = draftDefaultPage || defaultPage;
 
   const kpis = el('div', { class: 'grid-kpi' }, [
     el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Total Forms'), el('div', { class: 'kpi-val' }, String(totals.total_forms))]),
-    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Total Admins'), el('div', { class: 'kpi-val' }, String(totals.total_admins))]),
+    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Other Admins'), el('div', { class: 'kpi-val' }, String(totals.total_admins))]),
     el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'All QR Starts'), el('div', { class: 'kpi-val' }, String(totals.total_starts))]),
     el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'All Responses'), el('div', { class: 'kpi-val' }, String(totals.total_responses))])
+  ]);
+
+  // Default Home Page (/) Configurator
+  const modeSel = el('select', {
+    onchange: e => { dp.mode = e.target.value; render(); }
+  }, [
+    el('option', { value: 'form', selected: dp.mode !== 'directory' ? 'selected' : null }, 'Open a Specific Form at /'),
+    el('option', { value: 'directory', selected: dp.mode === 'directory' ? 'selected' : null }, 'Show Exhibition Hub Directory at / (lists all forms)')
+  ]);
+  const formPickSel = el('select', {
+    onchange: e => { dp.formSlug = e.target.value; }
+  }, forms.map(f => el('option', { value: f.slug, selected: dp.formSlug === f.slug ? 'selected' : null }, `${f.name} (/?form=${f.slug})`)));
+  const hubTitleIn = el('input', { type: 'text', value: dp.hubTitle || '', placeholder: 'Hub Title', oninput: e => { dp.hubTitle = e.target.value; } });
+  const hubSubIn = el('input', { type: 'text', value: dp.hubSubtitle || '', placeholder: 'Hub Subtitle', oninput: e => { dp.hubSubtitle = e.target.value; } });
+
+  const defaultPageCard = el('div', { class: 'card' }, [
+    el('h3', {}, `Default Page Settings (what visitors see at ${location.origin}/)`),
+    el('div', { class: 'row', style: 'margin-top:0.5rem;' }, [
+      el('div', { style: 'flex:1; min-width:220px;' }, [el('label', { class: 'muted' }, 'Home Page Mode'), modeSel]),
+      dp.mode !== 'directory'
+        ? el('div', { style: 'flex:1; min-width:220px;' }, [el('label', { class: 'muted' }, 'Default Form'), formPickSel])
+        : null
+    ]),
+    dp.mode === 'directory' ? el('div', { class: 'row', style: 'margin-top:0.65rem;' }, [
+      el('div', { style: 'flex:1; min-width:220px;' }, [el('label', { class: 'muted' }, 'Portal Title'), hubTitleIn]),
+      el('div', { style: 'flex:1; min-width:220px;' }, [el('label', { class: 'muted' }, 'Portal Subtitle'), hubSubIn])
+    ]) : null,
+    el('button', {
+      class: 'primary sm', style: 'margin-top:0.85rem;',
+      onclick: async () => {
+        const res = await fetch('/api/super/default-page', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(dp)
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
+        draftDefaultPage = structuredClone(d.defaultPage);
+        statusMsg = d.defaultPage.mode === 'directory'
+          ? 'Default Page (/) set to Exhibition Hub Directory!'
+          : `Default Page (/) set to "${d.defaultPage.formSlug}"!`;
+        await fetchSuperOverview();
+      }
+    }, 'Save Default Page')
   ]);
 
   const formsCard = el('div', { class: 'card' }, [
     el('h3', {}, 'All School / Exhibition Forms'),
     ...forms.map(f => {
       const rate = f.starts_count ? Math.min(100, Math.round((f.responses_count / f.starts_count) * 100)) : 0;
+      const isDef = defaultPage.mode === 'form' && defaultPage.formSlug === f.slug;
       return el('div', { style: 'padding:0.75rem 0; border-bottom:1px solid var(--border);' }, [
         el('div', { class: 'row between' }, [
           el('div', {}, [
             el('strong', {}, f.name),
+            isDef ? el('span', { class: 'badge ok', style: 'margin-left:0.5rem;' }, 'Default /') : null,
             el('div', { class: 'muted', style: 'font-size:0.84rem;' },
-              `Owner: @${f.owner_username} • Link: /?form=${f.slug} • ${f.responses_count} responses / ${f.starts_count} starts (${rate}%)`)
+              `Owner: @${f.owner_username} • /?form=${f.slug} • ${f.responses_count} responses / ${f.starts_count} starts (${rate}%)`)
           ]),
           el('div', { class: 'row' }, [
             el('a', { class: 'btn sm', href: formUrl(f.slug), target: '_blank' }, 'Open ↗'),
             el('button', { class: 'sm', onclick: () => { qrTargetForm = f; qrModalMode = 'visitor'; render(); } }, 'QR'),
+            !isDef ? el('button', {
+              class: 'sm',
+              onclick: async () => {
+                await fetch('/api/super/default-page', {
+                  method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ ...dp, mode: 'form', formSlug: f.slug })
+                });
+                draftDefaultPage = null;
+                statusMsg = `"${f.name}" is now the Default Page at /`;
+                await fetchSuperOverview();
+              }
+            }, 'Make Default') : null,
             el('button', {
               class: 'sm primary',
               onclick: async () => {
@@ -608,7 +709,20 @@ function renderOverseeAll() {
                 tab = 'analytics';
                 await fetchStats();
               }
-            }, 'Inspect')
+            }, 'Inspect'),
+            forms.length > 1 ? el('button', {
+              class: 'sm danger',
+              onclick: async () => {
+                if (!confirm(`Delete "${f.name}" and ALL its questions & responses permanently?`)) return;
+                const res = await fetch(`/api/admin/forms?id=${encodeURIComponent(f.id)}`, { method: 'DELETE' });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) { statusMsg = `Error: ${d.error}`; render(); return; }
+                if (activeFormSlug === f.slug) activeFormSlug = '';
+                draftSurvey = null; draftWelcome = null; draftExp = null; draftDefaultPage = null;
+                statusMsg = `Deleted form "${f.name}".`;
+                await Promise.all([fetchSuperOverview(), fetchStats()]);
+              }
+            }, 'Delete') : null
           ])
         ])
       ]);
@@ -625,6 +739,7 @@ function renderOverseeAll() {
         el('div', { class: 'muted', style: 'font-size:0.82rem;' }, `${a.form_count} forms • Last login: ${a.last_login_at ? a.last_login_at.slice(0, 16).replace('T', ' ') : '—'}`)
       ]),
       el('div', { class: 'row' }, [
+        el('button', { class: 'sm', onclick: () => { editingAdmin = { ...a }; render(); } }, 'Edit'),
         el('button', {
           class: 'sm',
           onclick: async () => {
@@ -656,7 +771,37 @@ function renderOverseeAll() {
     ]))
   ]);
 
-  return el('div', {}, [kpis, formsCard, el('div', { class: 'grid-2' }, [adminsCard, logsCard])]);
+  return el('div', {}, [kpis, defaultPageCard, formsCard, el('div', { class: 'grid-2' }, [adminsCard, logsCard])]);
+}
+
+function renderEditAdminModal() {
+  const userIn = el('input', { type: 'text', value: editingAdmin.username, placeholder: 'Unique Username' });
+  const pwIn = el('input', { type: 'password', placeholder: 'New Password (leave blank to keep current)' });
+  const err = el('p', { style: 'color:#f43f5e; display:none;' });
+
+  return el('div', { class: 'modal-backdrop' }, el('div', { class: 'card modal-card', style: 'text-align:left;' }, [
+    el('h2', {}, `Edit Admin @${editingAdmin.username}`),
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.5rem;' }, 'Unique Username'), userIn,
+    el('label', { class: 'muted', style: 'display:block; margin-top:0.55rem;' }, 'Reset Password (optional)'), pwIn,
+    err,
+    el('div', { class: 'row', style: 'margin-top:1rem; justify-content:flex-end;' }, [
+      el('button', { onclick: () => { editingAdmin = null; render(); } }, 'Cancel'),
+      el('button', {
+        class: 'primary',
+        onclick: async () => {
+          const res = await fetch('/api/super/admin-update', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: editingAdmin.id, username: userIn.value, newPassword: pwIn.value })
+          });
+          const d = await res.json().catch(() => ({}));
+          if (!res.ok) { err.textContent = d.error || 'Failed'; err.style.display = 'block'; return; }
+          editingAdmin = null;
+          statusMsg = 'Admin account updated!';
+          await Promise.all([fetchSuperOverview(), fetchStats()]);
+        }
+      }, 'Save Changes')
+    ])
+  ]));
 }
 
 function renderNewFormModal() {
@@ -789,7 +934,8 @@ function render() {
     ['welcome', 'Welcome Page'],
     ['builder', 'Question Builder'],
     ['experience', 'Theme & Branding'],
-    ['tools', 'Links, QR & Reset']
+    ['tools', 'Links, QR & Reset'],
+    ['account', 'Account']
   ];
   if (isSuper) tabItems.push(['oversee', 'Oversee All']);
 
@@ -810,17 +956,19 @@ function render() {
     : tab === 'builder' ? renderBuilder()
     : tab === 'experience' ? renderExperienceEditor()
     : tab === 'tools' ? renderTools()
+    : tab === 'account' ? renderAccountTab()
     : renderOverseeAll();
 
   root.replaceChildren(...[
     topBar, tabs, notice, body,
     qrModalMode ? renderQrModal() : null,
-    showNewFormModal ? renderNewFormModal() : null
+    showNewFormModal ? renderNewFormModal() : null,
+    editingAdmin ? renderEditAdminModal() : null
   ].filter(Boolean));
 }
 
 setInterval(() => {
-  if (authed && !paused && !document.hidden && !qrModalMode && !showNewFormModal) {
+  if (authed && !paused && !document.hidden && !qrModalMode && !showNewFormModal && !editingAdmin) {
     if (tab === 'analytics') fetchStats();
     else if (tab === 'oversee') fetchSuperOverview();
   }

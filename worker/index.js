@@ -22,6 +22,13 @@ const DEFAULT_EXPERIENCE = {
   boothBadge: ''
 };
 
+const DEFAULT_PAGE_CFG = {
+  mode: 'form', // 'form' | 'directory'
+  formSlug: 'default',
+  hubTitle: 'School Exhibition Portal',
+  hubSubtitle: 'Choose a school or exhibition booth below to start the survey.'
+};
+
 const DEFAULT_QUESTIONS = [
   { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'], condition: null },
   { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'], condition: null },
@@ -53,13 +60,11 @@ async function ensureSchema(db) {
         owner_id TEXT NOT NULL, owner_username TEXT NOT NULL, created_at TEXT NOT NULL
       )`).run();
 
-      // Migrate old organizations table if upgrading
       if (await tableExists(db, 'organizations')) {
         await db.prepare(`INSERT OR IGNORE INTO forms (id, slug, name, owner_id, owner_username, created_at)
           SELECT id, slug, name, 'super', 'superadmin', created_at FROM organizations`).run();
       }
 
-      // Migrate old admins table if it had org_id
       if ((await hasCol(db, 'admins', 'org_id')) === true) {
         await db.prepare(`DROP TABLE IF EXISTS admins_v2`).run();
         await db.prepare(`CREATE TABLE admins_v2 (
@@ -146,6 +151,9 @@ async function ensureSchema(db) {
       await db.prepare(`CREATE INDEX IF NOT EXISTS idx_responses_org_ver ON responses(org_id, survey_version, submitted_at DESC)`).run();
       await db.prepare(`INSERT OR IGNORE INTO forms (id, slug, name, owner_id, owner_username, created_at)
         VALUES ('default', 'default', 'Sports & Society Exhibition', 'super', 'superadmin', ?)`).bind(now).run();
+      await db.prepare(`INSERT OR IGNORE INTO settings (org_id, key, value_json, updated_at)
+        VALUES ('platform', 'default_page', ?, ?)`).bind(JSON.stringify(DEFAULT_PAGE_CFG), now).run();
+
       await seedFormDefaults(db, 'default', 'Sports & Society Exhibition');
     })().catch(err => {
       schemaReadyPromise = null;
@@ -188,13 +196,11 @@ export default {
     try {
       await ensureSchema(env.DB);
 
-      // Public visitor endpoints
       if (pathname === '/api/survey' && request.method === 'GET') return await handleGetSurvey(url, env);
       if (pathname === '/api/results' && request.method === 'GET') return await handleGetPublicResults(url, env);
       if (pathname === '/api/starts' && request.method === 'POST') return await handlePostStart(request, env);
       if (pathname === '/api/responses' && request.method === 'POST') return await handlePostResponse(request, env);
 
-      // Auth endpoints
       if (pathname === '/api/admin/login' && request.method === 'POST') return await handleAdminLogin(request, url, env);
       if (pathname === '/api/admin/signup' && request.method === 'POST') return await handleAdminSignup(request, url, env);
       if (pathname === '/api/admin/logout' && request.method === 'POST') {
@@ -202,31 +208,32 @@ export default {
         return json({ ok: true }, 200, { 'Set-Cookie': `admin_session=; Path=/; HttpOnly${sec}; SameSite=Strict; Max-Age=0` });
       }
 
-      // Protected endpoints
       if (pathname.startsWith('/api/admin/') || pathname.startsWith('/api/super/')) {
         const session = await verifySessionCookie(request, env);
         if (!session) return json({ error: 'Unauthorized' }, 401);
 
-        // Enforce live active status for non-super admins
         if (session.role !== 'super') {
           const row = await env.DB.prepare('SELECT active FROM admins WHERE id = ?').bind(session.adminId).first();
           if (!row || !row.active) return json({ error: 'Account disabled by Super Admin' }, 403);
         }
 
-        // Super Admin Oversight endpoints
+        if (pathname === '/api/admin/account' && request.method === 'PUT') {
+          return await handleUpdateOwnAccount(request, url, session, env);
+        }
+
         if (pathname.startsWith('/api/super/')) {
           if (session.role !== 'super') return json({ error: 'Super Admin required' }, 403);
           if (pathname === '/api/super/overview' && request.method === 'GET') return await handleSuperOverview(env);
-          if (pathname === '/api/super/admin-toggle' && request.method === 'POST') return await handleToggleAdmin(request, env);
-          if (pathname === '/api/super/admins' && request.method === 'DELETE') return await handleDeleteAdmin(url, env);
+          if (pathname === '/api/super/default-page' && request.method === 'PUT') return await handleUpdateDefaultPage(request, session, env);
+          if (pathname === '/api/super/admin-toggle' && request.method === 'POST') return await handleToggleAdmin(request, session, env);
+          if (pathname === '/api/super/admin-update' && request.method === 'PUT') return await handleSuperUpdateAdmin(request, session, env);
+          if (pathname === '/api/super/admins' && request.method === 'DELETE') return await handleDeleteAdmin(url, session, env);
           return json({ error: 'Not found' }, 404);
         }
 
-        // Form management
         if (pathname === '/api/admin/forms' && request.method === 'POST') return await handleCreateForm(request, session, env);
         if (pathname === '/api/admin/forms' && request.method === 'PATCH') return await handleRenameForm(request, session, env);
         if (pathname === '/api/admin/forms' && request.method === 'DELETE') return await handleDeleteForm(url, session, env);
-
         if (pathname === '/api/admin/stats' && request.method === 'GET') return await handleGetStats(url, session, env);
 
         const targetForm = await resolveAdminForm(url, session, env);
@@ -251,10 +258,27 @@ function cleanSlug(s) {
   return String(s || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 }
 
+function parseSetting(row, defaults) {
+  if (!row) return { ...defaults };
+  try { return { ...defaults, ...JSON.parse(row.value_json) }; } catch { return { ...defaults }; }
+}
+
+async function getDefaultPageConfig(env) {
+  const row = await env.DB.prepare(`SELECT value_json FROM settings WHERE org_id = 'platform' AND key = 'default_page'`).first();
+  return parseSetting(row, DEFAULT_PAGE_CFG);
+}
+
 async function resolvePublicForm(slugOrId, env) {
-  const key = cleanSlug(slugOrId) || 'default';
-  const form = await env.DB.prepare('SELECT id, slug, name, owner_id, owner_username FROM forms WHERE slug = ? OR id = ?').bind(key, key).first();
-  if (!form) throw Object.assign(new Error(`Exhibition form "${key}" not found`), { status: 404 });
+  const key = cleanSlug(slugOrId);
+  if (key) {
+    const form = await env.DB.prepare('SELECT id, slug, name, owner_id, owner_username FROM forms WHERE slug = ? OR id = ?').bind(key, key).first();
+    if (!form) throw Object.assign(new Error(`Exhibition form "${key}" not found`), { status: 404 });
+    return form;
+  }
+  const cfg = await getDefaultPageConfig(env);
+  let form = await env.DB.prepare('SELECT id, slug, name, owner_id, owner_username FROM forms WHERE slug = ? OR id = ?').bind(cfg.formSlug, cfg.formSlug).first();
+  if (!form) form = await env.DB.prepare('SELECT id, slug, name, owner_id, owner_username FROM forms ORDER BY created_at ASC LIMIT 1').first();
+  if (!form) throw Object.assign(new Error('No exhibition forms exist yet'), { status: 404 });
   return form;
 }
 
@@ -270,11 +294,6 @@ async function resolveAdminForm(url, session, env) {
   }
   if (!form) throw Object.assign(new Error('No form found for your account'), { status: 404 });
   return form;
-}
-
-function parseSetting(row, defaults) {
-  if (!row) return { ...defaults };
-  try { return { ...defaults, ...JSON.parse(row.value_json) }; } catch { return { ...defaults }; }
 }
 
 function sanitizeUrl(u) {
@@ -317,7 +336,16 @@ async function getLatestSurvey(env, formId) {
 // --- Public Handlers ---
 
 async function handleGetSurvey(url, env) {
-  const form = await resolvePublicForm(url.searchParams.get('form') || url.searchParams.get('org'), env);
+  const explicitKey = cleanSlug(url.searchParams.get('form') || url.searchParams.get('org'));
+  if (!explicitKey) {
+    const cfg = await getDefaultPageConfig(env);
+    if (cfg.mode === 'directory') {
+      const { results: forms } = await env.DB.prepare('SELECT id, slug, name, owner_username FROM forms ORDER BY created_at ASC').all();
+      return json({ isDirectory: true, directory: cfg, forms }, 200, { 'Cache-Control': 'public, max-age=5' });
+    }
+  }
+
+  const form = await resolvePublicForm(explicitKey, env);
   const [surveyRes, welcomeRes, expRes] = await env.DB.batch([
     env.DB.prepare('SELECT version, title, subtitle, questions_json, updated_at FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 1').bind(form.id),
     env.DB.prepare('SELECT value_json FROM settings WHERE org_id = ? AND key = ?').bind(form.id, 'welcome'),
@@ -326,6 +354,7 @@ async function handleGetSurvey(url, env) {
   const s = surveyRes.results[0];
   const questions = JSON.parse(s.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order);
   return json({
+    isDirectory: false,
     form: { id: form.id, slug: form.slug, name: form.name },
     version: s.version,
     title: s.title,
@@ -476,9 +505,7 @@ async function handleCreateForm(request, session, env) {
   const body = await request.json().catch(() => null);
   const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 80) : '';
   let slug = cleanSlug(body?.slug || name);
-  if (name.length < 2 || slug.length < 2) {
-    return json({ error: 'Exhibition / School name and URL code (min 2 chars) required' }, 400);
-  }
+  if (name.length < 2 || slug.length < 2) return json({ error: 'Exhibition / School name and URL code (min 2 chars) required' }, 400);
 
   if (session.role !== 'super') {
     const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM forms WHERE owner_id = ?').bind(session.adminId).first();
@@ -490,13 +517,11 @@ async function handleCreateForm(request, session, env) {
 
   const formId = crypto.randomUUID();
   const now = new Date().toISOString();
-  await env.DB.prepare(
-    'INSERT INTO forms (id, slug, name, owner_id, owner_username, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(formId, slug, name, session.adminId, session.username, now).run();
+  await env.DB.prepare('INSERT INTO forms (id, slug, name, owner_id, owner_username, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(formId, slug, name, session.adminId, session.username, now).run();
 
   await seedFormDefaults(env.DB, formId, name);
   await logActivity(env.DB, session, { id: formId, name }, 'Created Form', `URL code: ${slug}`);
-
   return json({ ok: true, form: { id: formId, slug, name } }, 201);
 }
 
@@ -505,28 +530,41 @@ async function handleRenameForm(request, session, env) {
   const formId = body?.id;
   const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 80) : '';
   const slug = cleanSlug(body?.slug || name);
-  if (!formId || name.length < 2 || slug.length < 2) {
-    return json({ error: 'Form name and URL code (min 2 chars) required' }, 400);
-  }
+  if (!formId || name.length < 2 || slug.length < 2) return json({ error: 'Form name and URL code (min 2 chars) required' }, 400);
 
   const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
   if (!form) return json({ error: 'Form not found' }, 404);
   if (session.role !== 'super' && form.owner_id !== session.adminId) return json({ error: 'Forbidden' }, 403);
 
   const conflict = await env.DB.prepare('SELECT 1 FROM forms WHERE slug = ? AND id != ?').bind(slug, formId).first();
-  if (conflict) return json({ error: `URL code "${slug}" is already used by another form` }, 409);
+  if (conflict) return json({ error: `URL code "${slug}" is already used` }, 409);
 
   await env.DB.prepare('UPDATE forms SET name = ?, slug = ? WHERE id = ?').bind(name, slug, formId).run();
+
+  // Keep default_page pointer synced if this form was the default
+  const cfg = await getDefaultPageConfig(env);
+  if (cfg.formSlug === form.slug && form.slug !== slug) {
+    cfg.formSlug = slug;
+    await env.DB.prepare(`UPDATE settings SET value_json = ?, updated_at = ? WHERE org_id = 'platform' AND key = 'default_page'`)
+      .bind(JSON.stringify(cfg), new Date().toISOString()).run();
+  }
+
   await logActivity(env.DB, session, { id: formId, name }, 'Renamed Form', `Slug: ${slug}`);
   return json({ ok: true, form: { id: formId, name, slug } });
 }
 
 async function handleDeleteForm(url, session, env) {
   const formId = url.searchParams.get('id');
-  if (!formId || formId === 'default') return json({ error: 'Cannot delete the default exhibition form' }, 400);
+  if (!formId) return json({ error: 'Missing form id' }, 400);
+
   const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
   if (!form) return json({ error: 'Form not found' }, 404);
   if (session.role !== 'super' && form.owner_id !== session.adminId) return json({ error: 'Forbidden' }, 403);
+
+  const totalRes = await env.DB.prepare('SELECT COUNT(*) AS c FROM forms').first();
+  if ((totalRes?.c || 0) <= 1) {
+    return json({ error: 'Cannot delete the last remaining form' }, 400);
+  }
 
   await env.DB.batch([
     env.DB.prepare('DELETE FROM surveys WHERE org_id = ?').bind(formId),
@@ -536,6 +574,18 @@ async function handleDeleteForm(url, session, env) {
     env.DB.prepare('DELETE FROM settings WHERE org_id = ?').bind(formId),
     env.DB.prepare('DELETE FROM forms WHERE id = ?').bind(formId)
   ]);
+
+  // Re-point default page if deleted form was the default
+  const cfg = await getDefaultPageConfig(env);
+  if (cfg.formSlug === form.slug) {
+    const nextForm = await env.DB.prepare('SELECT slug FROM forms ORDER BY created_at ASC LIMIT 1').first();
+    if (nextForm) {
+      cfg.formSlug = nextForm.slug;
+      await env.DB.prepare(`UPDATE settings SET value_json = ?, updated_at = ? WHERE org_id = 'platform' AND key = 'default_page'`)
+        .bind(JSON.stringify(cfg), new Date().toISOString()).run();
+    }
+  }
+
   await logActivity(env.DB, session, form, 'Deleted Form', `Removed ${form.slug}`);
   return json({ ok: true });
 }
@@ -773,48 +823,181 @@ async function handleClearData(form, session, env) {
   return json({ ok: true });
 }
 
-// --- Super Admin Oversight ---
+// --- Super Admin Oversight & Default Page ---
 
 async function handleSuperOverview(env) {
-  const [formsRes, adminsRes, logsRes, totalsRes] = await env.DB.batch([
+  const [formsRes, adminsRes, logsRes, totalsRes, defaultCfg] = await Promise.all([
     env.DB.prepare(`SELECT f.*,
       (SELECT COUNT(*) FROM starts s WHERE s.org_id = f.id) AS starts_count,
       (SELECT COUNT(*) FROM responses r WHERE r.org_id = f.id) AS responses_count
-      FROM forms f ORDER BY f.created_at DESC`),
+      FROM forms f ORDER BY f.created_at DESC`).all(),
     env.DB.prepare(`SELECT a.id, a.username, a.role, a.active, a.created_at, a.last_login_at,
       (SELECT COUNT(*) FROM forms f WHERE f.owner_id = a.id) AS form_count
-      FROM admins a ORDER BY a.created_at DESC`),
-    env.DB.prepare(`SELECT * FROM activity_logs ORDER BY id DESC LIMIT 60`),
+      FROM admins a WHERE a.role != 'super' ORDER BY a.created_at DESC`).all(),
+    env.DB.prepare(`SELECT * FROM activity_logs ORDER BY id DESC LIMIT 60`).all(),
     env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM forms) AS total_forms,
-      (SELECT COUNT(*) FROM admins) AS total_admins,
+      (SELECT COUNT(*) FROM admins WHERE role != 'super') AS total_admins,
       (SELECT COUNT(*) FROM starts) AS total_starts,
-      (SELECT COUNT(*) FROM responses) AS total_responses`)
+      (SELECT COUNT(*) FROM responses) AS total_responses`).first(),
+    getDefaultPageConfig(env)
   ]);
 
   return json({
-    totals: totalsRes.results[0],
+    defaultPage: defaultCfg,
+    totals: totalsRes,
     forms: formsRes.results,
     admins: adminsRes.results,
     logs: logsRes.results
   });
 }
 
-async function handleToggleAdmin(request, env) {
+async function handleUpdateDefaultPage(request, session, env) {
   const body = await request.json().catch(() => null);
-  if (!body?.id) return json({ error: 'Missing admin id' }, 400);
+  if (!body || typeof body !== 'object') return json({ error: 'Invalid payload' }, 400);
+
+  const mode = body.mode === 'directory' ? 'directory' : 'form';
+  const formSlug = cleanSlug(body.formSlug) || 'default';
+  if (mode === 'form') {
+    const exists = await env.DB.prepare('SELECT 1 FROM forms WHERE slug = ?').bind(formSlug).first();
+    if (!exists) return json({ error: `Form "${formSlug}" not found` }, 404);
+  }
+
+  const clean = {
+    mode,
+    formSlug,
+    hubTitle: (typeof body.hubTitle === 'string' && body.hubTitle.trim()) ? body.hubTitle.trim().slice(0, 100) : DEFAULT_PAGE_CFG.hubTitle,
+    hubSubtitle: typeof body.hubSubtitle === 'string' ? body.hubSubtitle.trim().slice(0, 220) : DEFAULT_PAGE_CFG.hubSubtitle
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (org_id, key, value_json, updated_at) VALUES ('platform', 'default_page', ?, ?)
+     ON CONFLICT(org_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).bind(JSON.stringify(clean), new Date().toISOString()).run();
+
+  await logActivity(env.DB, session, null, 'Updated Default Page', mode === 'directory' ? 'Directory Hub at /' : `Default form: /?form=${formSlug}`);
+  return json({ ok: true, defaultPage: clean });
+}
+
+async function handleToggleAdmin(request, session, env) {
+  const body = await request.json().catch(() => null);
+  if (!body?.id || body.id === 'super') return json({ error: 'Invalid admin id' }, 400);
   await env.DB.prepare('UPDATE admins SET active = CASE WHEN active = 1 THEN 0 ELSE 1 END WHERE id = ?').bind(body.id).run();
+  await logActivity(env.DB, session, null, 'Toggled Admin Status', body.id);
   return json({ ok: true });
 }
 
-async function handleDeleteAdmin(url, env) {
+async function handleSuperUpdateAdmin(request, session, env) {
+  const body = await request.json().catch(() => null);
+  const id = body?.id;
+  if (!id || id === 'super') return json({ error: 'Invalid admin id' }, 400);
+
+  const row = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(id).first();
+  if (!row) return json({ error: 'Admin not found' }, 404);
+
+  const newUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : row.username;
+  if (!/^[a-z0-9_.-]{3,30}$/.test(newUsername)) {
+    return json({ error: 'Username must be 3–30 chars (letters, numbers, _ . -)' }, 400);
+  }
+  const taken = await isUsernameTaken(newUsername, id, env);
+  if (taken) return json({ error: `Username "${newUsername}" is already taken` }, 409);
+
+  if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
+    if (body.newPassword.length < 6) return json({ error: 'New password must be at least 6 characters' }, 400);
+    const hash = await hashPassword(body.newPassword);
+    await env.DB.prepare('UPDATE admins SET username = ?, password_hash = ? WHERE id = ?').bind(newUsername, hash, id).run();
+  } else {
+    await env.DB.prepare('UPDATE admins SET username = ? WHERE id = ?').bind(newUsername, id).run();
+  }
+
+  if (newUsername !== row.username) {
+    await env.DB.prepare('UPDATE forms SET owner_username = ? WHERE owner_id = ?').bind(newUsername, id).run();
+  }
+
+  await logActivity(env.DB, session, null, 'Edited Admin Account', `@${row.username} -> @${newUsername}`);
+  return json({ ok: true });
+}
+
+async function handleDeleteAdmin(url, session, env) {
   const id = url.searchParams.get('id');
-  if (!id) return json({ error: 'Missing admin id' }, 400);
+  if (!id || id === 'super') return json({ error: 'Invalid admin id' }, 400);
   await env.DB.prepare('DELETE FROM admins WHERE id = ?').bind(id).run();
+  await logActivity(env.DB, session, null, 'Deleted Admin', id);
   return json({ ok: true });
 }
 
-// --- Auth (Username + Password only, no email) ---
+// --- Self-Service Account (Unique Username + Password for Super Admin & Admins) ---
+
+async function isUsernameTaken(username, excludeId, env) {
+  const existing = await env.DB.prepare('SELECT id FROM admins WHERE username = ? AND id != ?').bind(username, excludeId).first();
+  if (existing) return true;
+  // Reserve 'superadmin' if super hasn't created a custom row yet
+  if (username === 'superadmin' && excludeId !== 'super') {
+    const superRow = await env.DB.prepare(`SELECT 1 FROM admins WHERE id = 'super'`).first();
+    if (!superRow) return true;
+  }
+  return false;
+}
+
+async function handleUpdateOwnAccount(request, url, session, env) {
+  const body = await request.json().catch(() => null);
+  const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+  const newUsername = typeof body?.newUsername === 'string' ? body.newUsername.trim().toLowerCase() : session.username;
+  const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+
+  if (!currentPassword) return json({ error: 'Current password is required to save account changes' }, 400);
+  if (!/^[a-z0-9_.-]{3,30}$/.test(newUsername)) {
+    return json({ error: 'Username must be 3–30 chars (letters, numbers, _ . -)' }, 400);
+  }
+  if (newPassword && newPassword.length < 6) {
+    return json({ error: 'New password must be at least 6 characters' }, 400);
+  }
+
+  const existingRow = await env.DB.prepare('SELECT * FROM admins WHERE id = ?').bind(session.adminId).first();
+  let currentValid = false;
+
+  if (existingRow) {
+    currentValid = await verifyPassword(currentPassword, existingRow.password_hash);
+  } else if (session.role === 'super' && env.ADMIN_PASSWORD) {
+    const [a, b] = await Promise.all([sha256Bytes(currentPassword), sha256Bytes(env.ADMIN_PASSWORD)]);
+    currentValid = timingSafeEqualBytes(a, b);
+  }
+
+  if (!currentValid) return json({ error: 'Current password is incorrect' }, 401);
+
+  if (await isUsernameTaken(newUsername, session.adminId, env)) {
+    return json({ error: `Username "${newUsername}" is already taken` }, 409);
+  }
+
+  const nextHash = newPassword
+    ? await hashPassword(newPassword)
+    : (existingRow ? existingRow.password_hash : await hashPassword(currentPassword));
+
+  const now = new Date().toISOString();
+  if (existingRow) {
+    await env.DB.prepare('UPDATE admins SET username = ?, password_hash = ? WHERE id = ?')
+      .bind(newUsername, nextHash, session.adminId).run();
+  } else {
+    // First-time Super Admin custom credentials stored in D1
+    await env.DB.prepare(
+      `INSERT INTO admins (id, username, role, password_hash, active, created_at, last_login_at)
+       VALUES ('super', ?, 'super', ?, 1, ?, ?)`
+    ).bind(newUsername, nextHash, now, now).run();
+  }
+
+  if (newUsername !== session.username) {
+    await env.DB.prepare('UPDATE forms SET owner_username = ? WHERE owner_id = ?').bind(newUsername, session.adminId).run();
+  }
+
+  const nextSession = { ...session, username: newUsername, exp: Date.now() + 43200000 };
+  await logActivity(env.DB, nextSession, null, 'Updated Own Account', `@${session.username} -> @${newUsername}${newPassword ? ' (password changed)' : ''}`);
+
+  return json({ ok: true, username: newUsername }, 200, {
+    'Set-Cookie': await makeSessionCookie(nextSession, url, env)
+  });
+}
+
+// --- Auth (Username + Password) ---
 
 async function sha256Bytes(str) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)));
@@ -865,24 +1048,19 @@ async function handleAdminSignup(request, url, env) {
   const username = typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
   const password = typeof body?.password === 'string' ? body.password : '';
 
-  if (!/^[a-z0-9_.-]{3,30}$/.test(username) || username === 'superadmin') {
+  if (!/^[a-z0-9_.-]{3,30}$/.test(username)) {
     return json({ error: 'Username must be 3–30 chars (letters, numbers, _ . -)' }, 400);
   }
-  if (password.length < 6) {
-    return json({ error: 'Password must be at least 6 characters' }, 400);
-  }
+  if (password.length < 6) return json({ error: 'Password must be at least 6 characters' }, 400);
+  if (await isUsernameTaken(username, '', env)) return json({ error: `Username "${username}" is already taken` }, 409);
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const hash = await hashPassword(password);
 
-  try {
-    await env.DB.prepare(
-      'INSERT INTO admins (id, username, role, password_hash, active, created_at, last_login_at) VALUES (?, ?, ?, ?, 1, ?, ?)'
-    ).bind(id, username, 'admin', hash, now, now).run();
-  } catch {
-    return json({ error: `Username "${username}" is already taken` }, 409);
-  }
+  await env.DB.prepare(
+    'INSERT INTO admins (id, username, role, password_hash, active, created_at, last_login_at) VALUES (?, ?, ?, ?, 1, ?, ?)'
+  ).bind(id, username, 'admin', hash, now, now).run();
 
   const sessionObj = { role: 'admin', adminId: id, username, exp: Date.now() + 43200000 };
   await logActivity(env.DB, sessionObj, null, 'Admin Signed Up', `@${username}`);
@@ -897,8 +1075,9 @@ async function handleAdminLogin(request, url, env) {
   if (!password) return json({ error: 'Password is required' }, 400);
 
   let sessionObj = null;
+  const customSuper = await env.DB.prepare(`SELECT * FROM admins WHERE id = 'super'`).first();
 
-  if ((!username || username === 'superadmin') && env.ADMIN_PASSWORD) {
+  if (!customSuper && (!username || username === 'superadmin') && env.ADMIN_PASSWORD) {
     const [a, b] = await Promise.all([sha256Bytes(password), sha256Bytes(env.ADMIN_PASSWORD)]);
     if (timingSafeEqualBytes(a, b)) {
       sessionObj = { role: 'super', adminId: 'super', username: 'superadmin', exp: Date.now() + 43200000 };
@@ -910,13 +1089,12 @@ async function handleAdminLogin(request, url, env) {
     if (adminRow && (await verifyPassword(password, adminRow.password_hash))) {
       if (!adminRow.active) return json({ error: 'Account disabled by Super Admin' }, 403);
       await env.DB.prepare('UPDATE admins SET last_login_at = ? WHERE id = ?').bind(new Date().toISOString(), adminRow.id).run();
-      sessionObj = { role: 'admin', adminId: adminRow.id, username: adminRow.username, exp: Date.now() + 43200000 };
-      await logActivity(env.DB, sessionObj, null, 'Admin Logged In', `@${adminRow.username}`);
+      sessionObj = { role: adminRow.role, adminId: adminRow.id, username: adminRow.username, exp: Date.now() + 43200000 };
+      if (adminRow.role !== 'super') await logActivity(env.DB, sessionObj, null, 'Admin Logged In', `@${adminRow.username}`);
     }
   }
 
   if (!sessionObj) return json({ error: 'Invalid username or password' }, 401);
-
   return json({ ok: true, role: sessionObj.role }, 200, { 'Set-Cookie': await makeSessionCookie(sessionObj, url, env) });
 }
 

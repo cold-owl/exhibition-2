@@ -1,8 +1,8 @@
 const params = new URLSearchParams(location.search);
-const formSlug = (params.get('form') || params.get('org') || 'default').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'default';
+const explicitForm = (params.get('form') || params.get('org') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
 const isKiosk = params.get('kiosk') === '1';
 
-const CACHE_SURVEY_KEY = `exhibition_form_cache_${formSlug}`;
+const CACHE_SURVEY_KEY = `exhibition_form_cache_${explicitForm || '__home__'}`;
 const QUEUE_KEY = 'exhibition_offline_queue';
 const root = document.getElementById('app');
 
@@ -13,6 +13,10 @@ let demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skippe
 let startTime = Date.now();
 let flushing = false;
 let submittedState = null;
+
+function activeSlug() {
+  return survey?.form?.slug || explicitForm || 'default';
+}
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -92,7 +96,7 @@ async function flushQueue() {
 }
 
 function getVisibleQuestions() {
-  if (!survey) return [];
+  if (!survey || survey.isDirectory) return [];
   const visibleMap = new Map();
   const visibleQs = [];
 
@@ -122,7 +126,7 @@ function getVisibleQuestions() {
 function beginSurvey() {
   stage = 'survey';
   startTime = Date.now();
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), form: formSlug, deviceType: getDeviceType() }).catch(() => {});
+  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), form: activeSlug(), deviceType: getDeviceType() }).catch(() => {});
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -133,7 +137,7 @@ async function loadSurvey() {
     if (cached) {
       survey = JSON.parse(cached);
       applyTheme(survey.experience);
-      if (survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
+      if (!survey.isDirectory && survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
       render();
     }
   } catch {
@@ -141,18 +145,27 @@ async function loadSurvey() {
   }
 
   try {
-    const res = await fetch(`/api/survey?form=${encodeURIComponent(formSlug)}`);
+    const endpoint = explicitForm ? `/api/survey?form=${encodeURIComponent(explicitForm)}` : '/api/survey';
+    const res = await fetch(endpoint);
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
-      if (!survey) renderError(d.error || `Server error (${res.status}) loading "${formSlug}".`);
+      if (!survey) renderError(d.error || `Server error (${res.status}).`);
       return;
     }
     const fresh = await res.json();
     const prevVersion = survey?.version;
     survey = fresh;
+    localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
+
+    if (fresh.isDirectory) {
+      applyTheme({ themePreset: 'cyber' });
+      document.title = fresh.directory?.hubTitle || 'School Exhibition Portal';
+      render();
+      return;
+    }
+
     applyTheme(survey.experience);
     document.title = survey.form?.name || survey.title || 'Exhibition Survey';
-    localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
     if (prevVersion && prevVersion !== fresh.version) answers = {};
     if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
     if (stage !== 'done') render();
@@ -188,6 +201,30 @@ function resetSurvey() {
   }
 }
 
+function renderDirectory() {
+  const dir = survey.directory || {};
+  const forms = survey.forms || [];
+  const header = el('section', { class: 'card welcome-card' }, [
+    el('div', { class: 'welcome-badge' }, 'EXHIBITION DIRECTORY'),
+    el('h1', {}, dir.hubTitle || 'School Exhibition Portal'),
+    el('p', { class: 'welcome-desc' }, dir.hubSubtitle || 'Choose a school or booth below to begin.')
+  ]);
+
+  const cards = el('div', { class: 'grid-2' }, forms.map(f =>
+    el('div', { class: 'card' }, [
+      el('h3', {}, f.name),
+      el('p', { class: 'muted' }, `Hosted by @${f.owner_username}`),
+      el('a', { class: 'btn primary', style: 'width:100%; margin-top:0.75rem;', href: `/?form=${encodeURIComponent(f.slug)}` }, 'Open Survey →')
+    ])
+  ));
+
+  const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' },
+    el('a', { href: '/admin.html', class: 'muted' }, 'Organizer Sign In / Sign Up')
+  );
+
+  root.replaceChildren(...[header, cards, adminLink].filter(Boolean));
+}
+
 function renderBrandHeader() {
   const exp = survey?.experience || {};
   if (!exp.logoUrl && !exp.brandName) return null;
@@ -211,7 +248,7 @@ function renderWelcome() {
     w.footerNote ? el('p', { class: 'muted', style: 'margin-top:1.1rem;' }, w.footerNote) : null
   ]);
 
-  const adminHref = formSlug === 'default' ? '/admin.html' : `/admin.html?form=${encodeURIComponent(formSlug)}`;
+  const adminHref = `/admin.html?form=${encodeURIComponent(activeSlug())}`;
   const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' },
     el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
@@ -248,6 +285,7 @@ function renderLiveResultsBlock(results) {
 
 function render() {
   if (!survey) return;
+  if (survey.isDirectory) { renderDirectory(); return; }
   const exp = survey.experience || {};
 
   if (stage === 'done' && submittedState) {
@@ -371,7 +409,7 @@ function render() {
       try {
         const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
         const res = await enqueueOrSend('/api/responses', {
-          id: crypto.randomUUID(), form: formSlug, answers, demographics,
+          id: crypto.randomUUID(), form: activeSlug(), answers, demographics,
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
         stage = 'done';
@@ -380,7 +418,7 @@ function render() {
         render();
 
         if (!res.offline && exp.showLiveResults) {
-          fetch(`/api/results?form=${encodeURIComponent(formSlug)}`).then(r => r.ok ? r.json() : null).then(data => {
+          fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(data => {
             if (stage === 'done' && submittedState) { submittedState.liveResults = data; render(); }
           }).catch(() => {});
         }
@@ -401,7 +439,7 @@ function render() {
     }
   }, 'Submit Survey');
 
-  const adminHref = formSlug === 'default' ? '/admin.html' : `/admin.html?form=${encodeURIComponent(formSlug)}`;
+  const adminHref = `/admin.html?form=${encodeURIComponent(activeSlug())}`;
   const footer = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.5rem;' },
     el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
