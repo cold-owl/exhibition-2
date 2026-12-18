@@ -1,5 +1,6 @@
 const VALID_DEVICES = new Set(['Mobile', 'Tablet', 'Desktop']);
 const VALID_TYPES = new Set(['single_choice', 'multi_choice', 'rating_5', 'short_text']);
+const VALID_THEMES = new Set(['cyber', 'emerald', 'sunset', 'royal', 'daylight']);
 
 const DEFAULT_WELCOME = {
   enabled: true,
@@ -11,19 +12,30 @@ const DEFAULT_WELCOME = {
   footerNote: 'Tap above to begin'
 };
 
+const DEFAULT_EXPERIENCE = {
+  themePreset: 'cyber',
+  brandName: '',
+  logoUrl: '',
+  showLiveResults: true,
+  thankYouTitle: 'Thank You!',
+  thankYouMessage: 'Your response has been recorded for the exhibition.',
+  boothBadge: ''
+};
+
 let schemaReadyPromise = null;
 
 async function ensureSchema(db) {
   if (!db) throw Object.assign(new Error('D1 binding DB is not configured'), { status: 500 });
   if (!schemaReadyPromise) {
     const defaultQs = JSON.stringify([
-      { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'] },
-      { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'] },
-      { id: 'q_schools', order: 3, active: true, type: 'single_choice', required: true, prompt: 'Should schools dedicate more time to sports?', options: ['Yes', 'No', 'Maybe'] },
-      { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'] },
-      { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'] }
+      { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'], condition: null },
+      { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'], condition: null },
+      { id: 'q_schools', order: 3, active: true, type: 'single_choice', required: true, prompt: 'Should schools dedicate more time to sports?', options: ['Yes', 'No', 'Maybe'], condition: null },
+      { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'], condition: null },
+      { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'], condition: null }
     ]);
 
+    const now = new Date().toISOString();
     schemaReadyPromise = db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS surveys (
         version INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,9 +74,11 @@ async function ensureSchema(db) {
       db.prepare(`INSERT INTO surveys (title, subtitle, questions_json, updated_at)
         SELECT ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM surveys)`
-      ).bind('Sports & Society Exhibition Survey', 'Share your thoughts in under 60 seconds', defaultQs, new Date().toISOString()),
+      ).bind('Sports & Society Exhibition Survey', 'Share your thoughts in under 60 seconds', defaultQs, now),
       db.prepare(`INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)`)
-        .bind('welcome', JSON.stringify(DEFAULT_WELCOME), new Date().toISOString())
+        .bind('welcome', JSON.stringify(DEFAULT_WELCOME), now),
+      db.prepare(`INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)`)
+        .bind('experience', JSON.stringify(DEFAULT_EXPERIENCE), now)
     ]).catch(err => {
       schemaReadyPromise = null;
       throw err;
@@ -87,6 +101,9 @@ export default {
 
       if (pathname === '/api/survey' && request.method === 'GET') {
         return await handleGetSurvey(env);
+      }
+      if (pathname === '/api/results' && request.method === 'GET') {
+        return await handleGetPublicResults(env);
       }
       if (pathname === '/api/starts' && request.method === 'POST') {
         return await handlePostStart(request, env);
@@ -114,6 +131,9 @@ export default {
         if (pathname === '/api/admin/welcome' && request.method === 'PUT') {
           return await handleUpdateWelcome(request, env);
         }
+        if (pathname === '/api/admin/experience' && request.method === 'PUT') {
+          return await handleUpdateExperience(request, env);
+        }
         if (pathname === '/api/admin/stats' && request.method === 'GET') {
           return await handleGetStats(url, env);
         }
@@ -135,13 +155,40 @@ export default {
   }
 };
 
-function parseWelcome(row) {
-  if (!row) return DEFAULT_WELCOME;
+function parseSetting(row, defaults) {
+  if (!row) return { ...defaults };
   try {
-    return { ...DEFAULT_WELCOME, ...JSON.parse(row.value_json) };
+    return { ...defaults, ...JSON.parse(row.value_json) };
   } catch {
-    return DEFAULT_WELCOME;
+    return { ...defaults };
   }
+}
+
+function sanitizeUrl(u) {
+  if (typeof u !== 'string') return '';
+  const s = u.trim().slice(0, 300);
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  try {
+    const p = new URL(s);
+    return (p.protocol === 'https:' || p.protocol === 'http:') ? p.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function isQuestionVisible(q, visibleMap, answers) {
+  if (q.active === false) return false;
+  const cond = q.condition;
+  if (!cond || !cond.questionId) return true;
+  if (!visibleMap.get(cond.questionId)) return false;
+
+  const pval = answers?.[cond.questionId];
+  const empty = pval === undefined || pval === null || pval === '' || (Array.isArray(pval) && pval.length === 0);
+  if (empty) return false;
+
+  const matches = Array.isArray(pval) ? pval.includes(cond.value) : pval === cond.value;
+  return cond.operator === 'not_equals' ? !matches : matches;
 }
 
 async function getLatestSurvey(env) {
@@ -158,11 +205,12 @@ async function getLatestSurvey(env) {
 }
 
 async function handleGetSurvey(env) {
-  const [surveyRow, welcomeRow] = await env.DB.batch([
+  const [surveyRes, welcomeRes, expRes] = await env.DB.batch([
     env.DB.prepare('SELECT version, title, subtitle, questions_json, updated_at FROM surveys ORDER BY version DESC LIMIT 1'),
-    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome')
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome'),
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('experience')
   ]);
-  const s = surveyRow.results[0];
+  const s = surveyRes.results[0];
   const questions = JSON.parse(s.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order);
   return json(
     {
@@ -170,11 +218,50 @@ async function handleGetSurvey(env) {
       title: s.title,
       subtitle: s.subtitle,
       questions,
-      welcome: parseWelcome(welcomeRow.results[0]),
+      welcome: parseSetting(welcomeRes.results[0], DEFAULT_WELCOME),
+      experience: parseSetting(expRes.results[0], DEFAULT_EXPERIENCE),
       updatedAt: s.updated_at
     },
     200,
     { 'Cache-Control': 'public, max-age=5' }
+  );
+}
+
+async function handleGetPublicResults(env) {
+  const [surveyRes, expRes] = await env.DB.batch([
+    env.DB.prepare('SELECT version, questions_json FROM surveys ORDER BY version DESC LIMIT 1'),
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('experience')
+  ]);
+
+  const exp = parseSetting(expRes.results[0], DEFAULT_EXPERIENCE);
+  if (!exp.showLiveResults) {
+    return json({ enabled: false });
+  }
+
+  const s = surveyRes.results[0];
+  const questions = JSON.parse(s.questions_json).filter(q => q.active && q.type !== 'short_text').sort((a, b) => a.order - b.order);
+  const { results: aggRows } = await env.DB.prepare(
+    'SELECT metric_key, option_key, count FROM aggregates WHERE survey_version = ?'
+  ).bind(s.version).all();
+
+  const lookup = (m, o) => aggRows.find(r => r.metric_key === m && r.option_key === o)?.count || 0;
+  const totalResponses = lookup('meta', 'total');
+
+  return json(
+    {
+      enabled: true,
+      version: s.version,
+      totalResponses,
+      questions: questions.map(q => ({
+        id: q.id,
+        prompt: q.prompt,
+        type: q.type,
+        options: q.options,
+        counts: Object.fromEntries(q.options.map(opt => [opt, lookup(q.id, opt)]))
+      }))
+    },
+    200,
+    { 'Cache-Control': 'public, max-age=3' }
   );
 }
 
@@ -204,6 +291,30 @@ async function handleUpdateWelcome(request, env) {
   ).bind('welcome', JSON.stringify(clean), new Date().toISOString()).run();
 
   return json({ ok: true, welcome: clean });
+}
+
+async function handleUpdateExperience(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object') return json({ error: 'Invalid payload' }, 400);
+
+  const clean = {
+    themePreset: VALID_THEMES.has(body.themePreset) ? body.themePreset : 'cyber',
+    brandName: typeof body.brandName === 'string' ? body.brandName.trim().slice(0, 60) : '',
+    logoUrl: sanitizeUrl(body.logoUrl),
+    showLiveResults: body.showLiveResults !== false,
+    thankYouTitle: (typeof body.thankYouTitle === 'string' && body.thankYouTitle.trim())
+      ? body.thankYouTitle.trim().slice(0, 80) : 'Thank You!',
+    thankYouMessage: (typeof body.thankYouMessage === 'string' && body.thankYouMessage.trim())
+      ? body.thankYouMessage.trim().slice(0, 300) : 'Your response has been recorded for the exhibition.',
+    boothBadge: typeof body.boothBadge === 'string' ? body.boothBadge.trim().slice(0, 100) : ''
+  };
+
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).bind('experience', JSON.stringify(clean), new Date().toISOString()).run();
+
+  return json({ ok: true, experience: clean });
 }
 
 async function handlePostStart(request, env) {
@@ -249,11 +360,16 @@ async function saveValidatedResponse(env, payload) {
 
   if (!surveyRow) throw Object.assign(new Error('Unknown survey version'), { status: 400 });
 
-  const questions = JSON.parse(surveyRow.questions_json).filter(q => q.active);
+  const questions = JSON.parse(surveyRow.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order);
   const cleanAnswers = {};
   const aggStmts = [];
+  const visibleMap = new Map();
 
   for (const q of questions) {
+    const visible = isQuestionVisible(q, visibleMap, cleanAnswers);
+    visibleMap.set(q.id, visible);
+    if (!visible) continue;
+
     const val = answers?.[q.id];
     const missing = val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0);
 
@@ -337,6 +453,7 @@ async function handleUpdateSurvey(request, env) {
     return json({ error: 'Survey needs a title and 1–20 questions' }, 400);
   }
 
+  const seenIds = new Set();
   const sanitized = body.questions.map((q, idx) => {
     const type = VALID_TYPES.has(q.type) ? q.type : 'single_choice';
     const prompt = typeof q.prompt === 'string' ? q.prompt.trim().slice(0, 240) : '';
@@ -351,15 +468,31 @@ async function handleUpdateSurvey(request, env) {
       if (options.length < 2) throw Object.assign(new Error(`"${prompt}" needs at least 2 unique options`), { status: 400 });
     }
 
+    const id = typeof q.id === 'string' && /^[a-zA-Z0-9_-]{3,36}$/.test(q.id)
+      ? q.id : `q_${crypto.randomUUID().slice(0, 8)}`;
+
+    let condition = null;
+    if (q.condition && typeof q.condition.questionId === 'string' && seenIds.has(q.condition.questionId)) {
+      const val = typeof q.condition.value === 'string' ? q.condition.value.trim().slice(0, 80) : '';
+      if (val) {
+        condition = {
+          questionId: q.condition.questionId,
+          operator: q.condition.operator === 'not_equals' ? 'not_equals' : 'equals',
+          value: val
+        };
+      }
+    }
+    seenIds.add(id);
+
     return {
-      id: typeof q.id === 'string' && /^[a-zA-Z0-9_-]{3,36}$/.test(q.id)
-        ? q.id : `q_${crypto.randomUUID().slice(0, 8)}`,
+      id,
       order: idx + 1,
       active: q.active !== false,
       type,
       required: q.required !== false,
       prompt,
-      options
+      options,
+      condition
     };
   });
 
@@ -393,7 +526,7 @@ async function handleGetStats(url, env) {
       }
     : latest;
 
-  const [aggResult, startsResult, versionsResult, recentTextResult, welcomeResult] = await env.DB.batch([
+  const [aggResult, startsResult, versionsResult, recentTextResult, welcomeResult, expResult] = await env.DB.batch([
     filterVersion
       ? env.DB.prepare('SELECT metric_key, option_key, count FROM aggregates WHERE survey_version = ?').bind(filterVersion)
       : env.DB.prepare('SELECT metric_key, option_key, SUM(count) AS count FROM aggregates GROUP BY metric_key, option_key'),
@@ -402,7 +535,8 @@ async function handleGetStats(url, env) {
     filterVersion
       ? env.DB.prepare('SELECT answers_json, submitted_at FROM responses WHERE survey_version = ? ORDER BY submitted_at DESC LIMIT 20').bind(filterVersion)
       : env.DB.prepare('SELECT answers_json, submitted_at FROM responses ORDER BY submitted_at DESC LIMIT 20'),
-    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome')
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('welcome'),
+    env.DB.prepare('SELECT value_json FROM settings WHERE key = ?').bind('experience')
   ]);
 
   const shortTextIds = new Set(displaySurvey.questions.filter(q => q.type === 'short_text').map(q => q.id));
@@ -421,7 +555,8 @@ async function handleGetStats(url, env) {
   return json({
     latestSurvey: latest,
     displaySurvey,
-    welcome: parseWelcome(welcomeResult.results[0]),
+    welcome: parseSetting(welcomeResult.results[0], DEFAULT_WELCOME),
+    experience: parseSetting(expResult.results[0], DEFAULT_EXPERIENCE),
     versions: versionsResult.results,
     activeVersionFilter: filterVersion ?? 'all',
     totalStarts: startsResult.results[0]?.totalStarts || 0,
@@ -482,7 +617,7 @@ async function handleSimulate(request, env) {
   const body = await request.json().catch(() => ({}));
   const count = Math.min(Math.max(Number(body.count) || 25, 1), 50);
   const survey = await getLatestSurvey(env);
-  const activeQs = survey.questions.filter(q => q.active);
+  const activeQs = survey.questions.filter(q => q.active).sort((a, b) => a.order - b.order);
   const devices = ['Mobile', 'Mobile', 'Mobile', 'Tablet', 'Desktop'];
   const ages = ['Under 18', '18–24', '25–34', '35–49', '50+', 'Skipped'];
   const genders = ['Female', 'Male', 'Non-binary', 'Skipped'];
@@ -495,8 +630,13 @@ async function handleSimulate(request, env) {
       .run();
 
     const answers = {};
+    const visibleMap = new Map();
     for (const q of activeQs) {
+      const visible = isQuestionVisible(q, visibleMap, answers);
+      visibleMap.set(q.id, visible);
+      if (!visible) continue;
       if (!q.required && Math.random() < 0.25) continue;
+
       if (q.type === 'single_choice' || q.type === 'rating_5') {
         answers[q.id] = pick(q.options);
       } else if (q.type === 'multi_choice') {

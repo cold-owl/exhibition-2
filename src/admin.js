@@ -3,10 +3,11 @@ import QRCode from 'qrcode';
 const root = document.getElementById('admin-app');
 
 let authed = false;
-let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'tools'
+let tab = 'analytics'; // 'analytics' | 'welcome' | 'builder' | 'experience' | 'tools'
 let stats = null;
 let draftSurvey = null;
 let draftWelcome = null;
+let draftExp = null;
 let versionFilter = '';
 let paused = false;
 let qrModalMode = null; // null | 'visitor' | 'kiosk'
@@ -26,6 +27,10 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+function applyTheme(exp) {
+  document.documentElement.dataset.theme = exp?.themePreset || 'cyber';
+}
+
 async function fetchStats() {
   const q = versionFilter ? `?version=${encodeURIComponent(versionFilter)}` : '';
   const res = await fetch(`/api/admin/stats${q}`);
@@ -39,6 +44,8 @@ async function fetchStats() {
   stats = await res.json();
   if (!draftSurvey) draftSurvey = structuredClone(stats.latestSurvey);
   if (!draftWelcome) draftWelcome = structuredClone(stats.welcome);
+  if (!draftExp) draftExp = structuredClone(stats.experience);
+  applyTheme(draftExp || stats.experience);
   render();
 }
 
@@ -48,7 +55,7 @@ function aggLookup(metric, option) {
 }
 
 async function resetAllData() {
-  if (!confirm('Reset all responses, QR starts, and chart counts to 0?\n\nYour welcome screen and questions will stay intact.')) return;
+  if (!confirm('Reset all responses, QR starts, and chart counts to 0?\n\nYour welcome screen, theme, and questions will stay intact.')) return;
   const res = await fetch('/api/admin/responses', { method: 'DELETE' });
   if (!res.ok) {
     const d = await res.json().catch(() => ({}));
@@ -67,11 +74,11 @@ function resetBuilderToDefault() {
     title: 'Sports & Society Exhibition Survey',
     subtitle: 'Share your thoughts in under 60 seconds',
     questions: [
-      { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'] },
-      { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'] },
-      { id: 'q_schools', order: 3, active: true, type: 'single_choice', required: true, prompt: 'Should schools dedicate more time to sports?', options: ['Yes', 'No', 'Maybe'] },
-      { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'] },
-      { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'] }
+      { id: 'q_interest', order: 1, active: true, type: 'single_choice', required: true, prompt: 'Do you follow or play any sport regularly?', options: ['Yes', 'No', 'Not Sure'], condition: null },
+      { id: 'q_impact', order: 2, active: true, type: 'single_choice', required: true, prompt: 'What is the biggest impact of sports on society?', options: ['Health & Fitness', 'National Pride', 'Jobs & Economy', 'Entertainment'], condition: null },
+      { id: 'q_schools', order: 3, active: true, type: 'single_choice', required: true, prompt: 'Should schools dedicate more time to sports?', options: ['Yes', 'No', 'Maybe'], condition: null },
+      { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'], condition: null },
+      { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'], condition: null }
     ]
   };
   statusMsg = 'Default questions loaded — click "Publish Survey" to make them live.';
@@ -80,7 +87,7 @@ function resetBuilderToDefault() {
 
 function renderLogin() {
   const pw = el('input', { type: 'password', placeholder: 'Admin Password', autocomplete: 'current-password' });
-  const err = el('p', { style: 'color:#fda4af; display:none;' });
+  const err = el('p', { style: 'color:#f43f5e; display:none;' });
   const form = el('form', {
     class: 'card',
     style: 'max-width:420px; margin: 4rem auto;',
@@ -94,6 +101,7 @@ function renderLogin() {
       if (res.ok) {
         draftSurvey = null;
         draftWelcome = null;
+        draftExp = null;
         await fetchStats();
       } else {
         const d = await res.json().catch(() => ({}));
@@ -103,7 +111,7 @@ function renderLogin() {
     }
   }, [
     el('h1', {}, 'Organizer Login'),
-    el('p', { class: 'muted' }, 'Sign in to customize your welcome page, questions, and live analytics.'),
+    el('p', { class: 'muted' }, 'Sign in to customize your exhibition theme, welcome page, questions, and live analytics.'),
     pw,
     err,
     el('button', { type: 'submit', class: 'primary', style: 'width:100%; margin-top:0.85rem;' }, 'Sign In')
@@ -235,7 +243,7 @@ function renderWelcomeEditor() {
         el('input', {
           type: 'text',
           style: 'margin-top:0.4rem;',
-          placeholder: `Highlight ${i + 1} (e.g. ⚡ Under 60 seconds)`,
+          placeholder: `Highlight ${i + 1}`,
           value: h,
           oninput: e => { draftWelcome.highlights[i] = e.target.value; updatePreview(); }
         })
@@ -282,6 +290,110 @@ function renderWelcomeEditor() {
     ]),
     el('div', {}, [
       el('h3', {}, 'Live Welcome Preview'),
+      previewHost
+    ])
+  ]);
+}
+
+function renderExperienceEditor() {
+  const presets = [
+    ['cyber', 'Cyber Neon (Cyan / Pink)'],
+    ['emerald', 'Emerald Gold (Green / Amber)'],
+    ['sunset', 'Sunset Heat (Orange / Magenta)'],
+    ['royal', 'Royal Blue (Sky / Violet)'],
+    ['daylight', 'Daylight (High-Contrast Light)']
+  ];
+
+  const previewHost = el('div', { class: 'preview-frame' });
+  const updatePreview = () => {
+    applyTheme(draftExp);
+    previewHost.replaceChildren(el('div', { class: 'card', style: 'text-align:center;' }, [
+      (draftExp.logoUrl || draftExp.brandName) ? el('div', { class: 'brand-bar' }, [
+        draftExp.logoUrl ? el('img', { src: draftExp.logoUrl, class: 'brand-logo', alt: 'Logo', onerror: e => { e.target.style.display = 'none'; } }) : null,
+        draftExp.brandName ? el('span', { class: 'brand-name' }, draftExp.brandName) : null
+      ]) : null,
+      el('h1', {}, draftExp.thankYouTitle || 'Thank You!'),
+      el('p', { class: 'muted' }, draftExp.thankYouMessage || 'Your response has been recorded.'),
+      draftExp.boothBadge ? el('div', { class: 'badge ok', style: 'margin:0.5rem auto;' }, draftExp.boothBadge) : null,
+      draftExp.showLiveResults
+        ? el('div', { class: 'card', style: 'text-align:left; margin-top:1rem;' }, [
+            el('strong', {}, 'Live Exhibition Results (Preview)'),
+            el('div', { class: 'bar-row' }, [
+              el('div', { class: 'row between' }, [el('span', {}, 'Option A'), el('span', { class: 'muted' }, '64%')]),
+              el('div', { class: 'bar-track' }, el('div', { class: 'bar-fill', style: 'width:64%' }))
+            ]),
+            el('div', { class: 'bar-row' }, [
+              el('div', { class: 'row between' }, [el('span', {}, 'Option B'), el('span', { class: 'muted' }, '36%')]),
+              el('div', { class: 'bar-track' }, el('div', { class: 'bar-fill', style: 'width:36%' }))
+            ])
+          ])
+        : el('p', { class: 'muted', style: 'margin-top:0.75rem;' }, 'Live visitor results are currently hidden.')
+    ]));
+  };
+
+  const field = (label, val, onInput, placeholder = '', isArea = false) => {
+    const inp = isArea
+      ? el('textarea', { placeholder, oninput: e => { onInput(e.target.value); updatePreview(); } })
+      : el('input', { type: 'text', placeholder, value: val || '', oninput: e => { onInput(e.target.value); updatePreview(); } });
+    if (isArea) inp.value = val || '';
+    return el('div', { style: 'margin-top:0.65rem;' }, [el('label', { class: 'muted' }, label), inp]);
+  };
+
+  updatePreview();
+
+  return el('div', { class: 'grid-2' }, [
+    el('div', { class: 'card' }, [
+      el('h3', {}, 'Theme & Branding'),
+      el('label', { class: 'muted', style: 'display:block; margin-top:0.5rem;' }, 'Color Theme Preset'),
+      el('div', { class: 'row', style: 'margin-top:0.45rem;' }, presets.map(([id, label]) =>
+        el('button', {
+          type: 'button',
+          class: `sm ${draftExp.themePreset === id ? 'primary' : ''}`,
+          onclick: () => { draftExp.themePreset = id; render(); }
+        }, label)
+      )),
+      field('Organization / Booth Name (optional)', draftExp.brandName, v => { draftExp.brandName = v; }, 'e.g. Sports & Society Booth #4'),
+      field('Logo Image URL (optional, https://...)', draftExp.logoUrl, v => { draftExp.logoUrl = v; }, 'https://example.com/logo.png'),
+
+      el('hr', { style: 'border:0; border-top:1px solid var(--border); margin:1.1rem 0;' }),
+      el('div', { class: 'row between' }, [
+        el('h3', { style: 'margin:0;' }, 'After-Submit Experience'),
+        el('button', {
+          type: 'button',
+          class: `sm ${draftExp.showLiveResults ? 'primary' : ''}`,
+          onclick: () => { draftExp.showLiveResults = !draftExp.showLiveResults; render(); }
+        }, draftExp.showLiveResults ? 'Show Live Results: ON' : 'Show Live Results: OFF')
+      ]),
+      field('Thank-You Headline', draftExp.thankYouTitle, v => { draftExp.thankYouTitle = v; }, 'Thank You!'),
+      field('Thank-You Message', draftExp.thankYouMessage, v => { draftExp.thankYouMessage = v; }, 'Your response has been recorded.', true),
+      field('Reward / Booth Pass Badge (optional)', draftExp.boothBadge, v => { draftExp.boothBadge = v; }, 'e.g. Show this at Desk 2 for a sticker!'),
+
+      el('div', { class: 'row', style: 'margin-top:1rem;' }, [
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const res = await fetch('/api/admin/experience', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(draftExp)
+            });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              statusMsg = `Error: ${d.error || 'Could not save theme settings'}`;
+            } else {
+              draftExp = structuredClone(d.experience);
+              applyTheme(draftExp);
+              statusMsg = 'Theme, branding & thank-you settings saved live!';
+              await fetchStats();
+              return;
+            }
+            render();
+          }
+        }, 'Save Theme & Experience')
+      ])
+    ]),
+    el('div', {}, [
+      el('h3', {}, 'Live Thank-You & Theme Preview'),
       previewHost
     ])
   ]);
@@ -336,6 +448,58 @@ function renderBuilder() {
         ])
       : el('p', { class: 'muted', style: 'margin-top:0.5rem;' }, q.type === 'rating_5' ? 'Options fixed: 1 to 5' : 'Visitors enter up to 300 characters.');
 
+    // Conditional Skip Logic controls (only from Question 2+ using earlier choice/rating questions)
+    const earlierChoices = draftSurvey.questions
+      .slice(0, idx)
+      .filter(pq => pq.active && pq.type !== 'short_text' && Array.isArray(pq.options) && pq.options.length > 0);
+
+    let conditionBlock = null;
+    if (earlierChoices.length > 0) {
+      const cond = q.condition;
+      const parentQ = cond ? earlierChoices.find(pq => pq.id === cond.questionId) : null;
+
+      conditionBlock = el('div', { style: 'margin-top:0.75rem; padding-top:0.65rem; border-top:1px solid var(--border);' }, [
+        el('div', { class: 'row between' }, [
+          el('span', { class: 'muted' }, 'Conditional Logic'),
+          el('button', {
+            type: 'button',
+            class: `sm ${cond ? 'primary' : ''}`,
+            onclick: () => {
+              if (q.condition) {
+                q.condition = null;
+              } else {
+                const first = earlierChoices[0];
+                q.condition = { questionId: first.id, operator: 'equals', value: first.options[0] };
+              }
+              render();
+            }
+          }, cond ? 'Conditional: ON' : 'Always Show')
+        ]),
+        cond ? el('div', { class: 'row', style: 'margin-top:0.5rem;' }, [
+          el('select', {
+            style: 'flex:1; min-width:140px;',
+            onchange: e => {
+              const chosen = earlierChoices.find(pq => pq.id === e.target.value);
+              q.condition.questionId = e.target.value;
+              if (chosen && !chosen.options.includes(q.condition.value)) q.condition.value = chosen.options[0];
+              render();
+            }
+          }, earlierChoices.map(pq => el('option', { value: pq.id, selected: cond.questionId === pq.id ? 'selected' : null }, `If: ${pq.prompt.slice(0, 32)}…`))),
+          el('select', {
+            style: 'width:auto;',
+            onchange: e => { q.condition.operator = e.target.value; updatePreview(); }
+          }, [
+            el('option', { value: 'equals', selected: cond.operator !== 'not_equals' ? 'selected' : null }, 'equals'),
+            el('option', { value: 'not_equals', selected: cond.operator === 'not_equals' ? 'selected' : null }, 'is not')
+          ]),
+          el('select', {
+            style: 'flex:1; min-width:120px;',
+            onchange: e => { q.condition.value = e.target.value; updatePreview(); }
+          }, (parentQ?.options || []).map(o => el('option', { value: o, selected: cond.value === o ? 'selected' : null }, o)))
+        ]) : null
+      ]);
+    }
+
     return el('div', { class: 'card', style: q.active ? '' : 'opacity:0.6;' }, [
       el('div', { class: 'row between', style: 'margin-bottom:0.5rem;' }, [
         el('strong', {}, `Question ${idx + 1} ${q.active ? '' : '(Archived)'}`),
@@ -350,18 +514,22 @@ function renderBuilder() {
         el('div', { style: 'flex:1;' }, typeSel),
         el('button', { class: 'sm', onclick: () => { q.required = !q.required; render(); } }, q.required ? 'Required: ON' : 'Required: OFF')
       ]),
-      optsSection
+      optsSection,
+      conditionBlock
     ]);
   });
 
   const previewHost = el('div', { class: 'preview-frame', id: 'live-preview' });
   const updatePreview = () => {
+    const qLookup = new Map(draftSurvey.questions.map((q, i) => [q.id, i + 1]));
     previewHost.replaceChildren(
       el('h3', {}, draftSurvey.title || 'Untitled Survey'),
       el('p', { class: 'muted' }, draftSurvey.subtitle),
       ...draftSurvey.questions.filter(q => q.active).map((q, i) =>
         el('div', { class: 'card' }, [
-          el('strong', {}, `${i + 1}. ${q.prompt}`),
+          q.condition ? el('div', { class: 'badge warn', style: 'margin-bottom:0.4rem;' },
+            `If Q${qLookup.get(q.condition.questionId) || '?'} ${q.condition.operator === 'not_equals' ? '≠' : '='} "${q.condition.value}"`) : null,
+          el('strong', { style: 'display:block;' }, `${i + 1}. ${q.prompt}`),
           ...(q.type === 'short_text'
             ? [el('p', { class: 'muted' }, '[Text box]')]
             : q.options.map(o => el('div', { class: 'badge', style: 'display:block; margin-top:0.35rem;' }, o)))
@@ -411,7 +579,8 @@ function renderBuilder() {
               type: 'single_choice',
               required: true,
               prompt: 'New Question',
-              options: ['Option A', 'Option B']
+              options: ['Option A', 'Option B'],
+              condition: null
             });
             render();
           }
@@ -461,24 +630,51 @@ function renderTools() {
 
 function renderQrModal() {
   const targetUrl = qrModalMode === 'kiosk' ? `${location.origin}/?kiosk=1` : `${location.origin}/`;
-  const canvas = el('canvas', { style: 'margin:1rem auto; display:block; background:#fff; padding:12px; border-radius:12px;' });
-  QRCode.toCanvas(canvas, targetUrl, { width: 260, margin: 1 });
+  const img = el('img', {
+    alt: 'Survey QR Code',
+    style: 'margin:1rem auto; display:block; background:#fff; padding:12px; border-radius:14px; width:260px; height:260px;'
+  });
+  const errBox = el('p', { style: 'color:#f43f5e; display:none;' });
+  const dlBtn = el('button', { disabled: 'disabled' }, 'Download PNG');
+
+  const qrLib = QRCode?.toDataURL ? QRCode : QRCode?.default;
+  if (!qrLib?.toDataURL) {
+    errBox.textContent = 'QR library not loaded. Check that "qrcode" is in package.json.';
+    errBox.style.display = 'block';
+  } else {
+    qrLib.toDataURL(targetUrl, {
+      width: 520,
+      margin: 4,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#ffffff' }
+    }).then(dataUrl => {
+      img.src = dataUrl;
+      dlBtn.disabled = false;
+      dlBtn.onclick = () => {
+        const a = document.createElement('a');
+        a.download = `exhibition-${qrModalMode}-qr.png`;
+        a.href = dataUrl;
+        a.click();
+      };
+    }).catch(err => {
+      errBox.textContent = `QR error: ${err?.message || 'Could not generate QR'}`;
+      errBox.style.display = 'block';
+    });
+  }
 
   return el('div', { class: 'modal-backdrop' }, el('div', { class: 'card modal-card' }, [
     el('h2', {}, stats.latestSurvey.title),
-    el('p', { class: 'muted' }, qrModalMode === 'kiosk' ? 'Kiosk Tablet URL (auto-resets after each visitor)' : 'Scan to participate in our 60-second survey'),
-    canvas,
+    el('div', { class: 'row no-print', style: 'justify-content:center; margin:0.5rem 0;' }, [
+      el('button', { class: `sm ${qrModalMode === 'visitor' ? 'primary' : ''}`, onclick: () => { qrModalMode = 'visitor'; render(); } }, 'Visitor QR'),
+      el('button', { class: `sm ${qrModalMode === 'kiosk' ? 'primary' : ''}`, onclick: () => { qrModalMode = 'kiosk'; render(); } }, 'Kiosk QR (?kiosk=1)')
+    ]),
+    el('p', { class: 'muted' }, qrModalMode === 'kiosk' ? 'Shared tablet mode (auto-resets after each visitor)' : 'Scan to participate in the survey'),
+    img,
+    errBox,
     el('p', { class: 'muted', style: 'word-break:break-all; font-size:0.8rem;' }, targetUrl),
     el('div', { class: 'row no-print', style: 'justify-content:center; margin-top:1rem;' }, [
       el('button', { class: 'primary', onclick: () => window.print() }, 'Print Poster'),
-      el('button', {
-        onclick: () => {
-          const a = document.createElement('a');
-          a.download = `exhibition-${qrModalMode}-qr.png`;
-          a.href = canvas.toDataURL('image/png');
-          a.click();
-        }
-      }, 'Download PNG'),
+      dlBtn,
       el('button', { onclick: () => { qrModalMode = null; render(); } }, 'Close')
     ])
   ]));
@@ -506,6 +702,8 @@ function render() {
     ]),
     el('div', { class: 'row no-present' }, [
       vSelect,
+      el('a', { class: 'btn sm', href: '/' }, '← Visitor Page'),
+      el('button', { class: 'sm', onclick: () => { qrModalMode = 'visitor'; render(); } }, 'QR Code'),
       el('button', { class: 'sm', onclick: () => { paused = !paused; render(); } }, paused ? 'Resume' : 'Pause'),
       el('button', {
         class: 'sm',
@@ -531,6 +729,7 @@ function render() {
     el('button', { class: `tab sm ${tab === 'analytics' ? 'active' : ''}`, onclick: () => { tab = 'analytics'; render(); } }, 'Live Analytics'),
     el('button', { class: `tab sm ${tab === 'welcome' ? 'active' : ''}`, onclick: () => { tab = 'welcome'; render(); } }, 'Welcome Page'),
     el('button', { class: `tab sm ${tab === 'builder' ? 'active' : ''}`, onclick: () => { tab = 'builder'; render(); } }, 'Question Builder'),
+    el('button', { class: `tab sm ${tab === 'experience' ? 'active' : ''}`, onclick: () => { tab = 'experience'; render(); } }, 'Theme & Experience'),
     el('button', { class: `tab sm ${tab === 'tools' ? 'active' : ''}`, onclick: () => { tab = 'tools'; render(); } }, 'QR & Testing')
   ]);
 
@@ -545,6 +744,7 @@ function render() {
     tab === 'analytics' ? renderAnalytics()
     : tab === 'welcome' ? renderWelcomeEditor()
     : tab === 'builder' ? renderBuilder()
+    : tab === 'experience' ? renderExperienceEditor()
     : renderTools();
 
   root.replaceChildren(topBar, tabs, notice, body, qrModalMode ? renderQrModal() : null);

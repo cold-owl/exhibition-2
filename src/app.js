@@ -26,6 +26,10 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+function applyTheme(exp) {
+  document.documentElement.dataset.theme = exp?.themePreset || 'cyber';
+}
+
 function getDeviceType() {
   const w = window.innerWidth;
   return w < 768 ? 'Mobile' : w < 1024 ? 'Tablet' : 'Desktop';
@@ -85,6 +89,39 @@ async function flushQueue() {
   }
 }
 
+function getVisibleQuestions() {
+  if (!survey) return [];
+  const visibleMap = new Map();
+  const visibleQs = [];
+
+  for (const q of survey.questions) {
+    if (q.active === false) {
+      visibleMap.set(q.id, false);
+      continue;
+    }
+    let show = true;
+    const cond = q.condition;
+    if (cond && cond.questionId) {
+      if (!visibleMap.get(cond.questionId)) {
+        show = false;
+      } else {
+        const pval = answers[cond.questionId];
+        const empty = pval === undefined || pval === null || pval === '' || (Array.isArray(pval) && pval.length === 0);
+        if (empty) {
+          show = false;
+        } else {
+          const matches = Array.isArray(pval) ? pval.includes(cond.value) : pval === cond.value;
+          show = cond.operator === 'not_equals' ? !matches : matches;
+        }
+      }
+    }
+    visibleMap.set(q.id, show);
+    if (show) visibleQs.push(q);
+    else delete answers[q.id];
+  }
+  return visibleQs;
+}
+
 function beginSurvey() {
   stage = 'survey';
   startTime = Date.now();
@@ -97,6 +134,7 @@ async function loadSurvey() {
   const cached = localStorage.getItem(CACHE_SURVEY_KEY);
   if (cached) {
     survey = JSON.parse(cached);
+    applyTheme(survey.experience);
     if (survey.welcome?.enabled === false) {
       stage = 'survey';
       startTime = Date.now();
@@ -109,6 +147,7 @@ async function loadSurvey() {
       const fresh = await res.json();
       const prevVersion = survey?.version;
       survey = fresh;
+      applyTheme(survey.experience);
       localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
       if (prevVersion && prevVersion !== fresh.version) answers = {};
       if (stage === 'welcome' && fresh.welcome?.enabled === false) {
@@ -145,9 +184,22 @@ function resetSurvey() {
   }
 }
 
+function renderBrandHeader() {
+  const exp = survey?.experience || {};
+  if (!exp.logoUrl && !exp.brandName) return null;
+  const img = exp.logoUrl
+    ? el('img', { src: exp.logoUrl, alt: exp.brandName || 'Logo', class: 'brand-logo', onerror: e => { e.target.style.display = 'none'; } })
+    : null;
+  return el('div', { class: 'brand-bar' }, [
+    img,
+    exp.brandName ? el('span', { class: 'brand-name' }, exp.brandName) : null
+  ]);
+}
+
 function renderWelcome() {
   const w = survey.welcome || {};
   const card = el('section', { class: 'card welcome-card' }, [
+    renderBrandHeader(),
     w.badge ? el('div', { class: 'welcome-badge' }, w.badge) : null,
     el('h1', {}, w.headline || survey.title),
     w.description ? el('p', { class: 'welcome-desc' }, w.description) : null,
@@ -165,20 +217,59 @@ function renderWelcome() {
   root.replaceChildren(card, adminLink);
 }
 
+function renderLiveResultsBlock(results) {
+  if (!results) return el('p', { class: 'muted', style: 'margin-top:1rem;' }, 'Loading live exhibition poll…');
+  if (!results.enabled) return null;
+
+  return el('div', { style: 'margin-top:1.5rem; text-align:left;' }, [
+    el('div', { class: 'row between', style: 'margin-bottom:0.75rem;' }, [
+      el('h2', {}, 'Live Exhibition Results'),
+      el('span', { class: 'badge ok' }, `${results.totalResponses} total votes`)
+    ]),
+    ...results.questions.map((q, idx) => {
+      const denom = q.type === 'multi_choice'
+        ? Math.max(1, results.totalResponses)
+        : Math.max(1, q.options.reduce((s, o) => s + (q.counts[o] || 0), 0));
+      return el('div', { class: 'card' }, [
+        el('strong', {}, `${idx + 1}. ${q.prompt}`),
+        ...q.options.map(opt => {
+          const c = q.counts[opt] || 0;
+          const pct = Math.round((c / denom) * 100);
+          return el('div', { class: 'bar-row' }, [
+            el('div', { class: 'row between' }, [el('span', {}, opt), el('span', { class: 'muted' }, `${pct}% (${c})`)]),
+            el('div', { class: 'bar-track' }, el('div', { class: 'bar-fill', style: `width:${pct}%` }))
+          ]);
+        })
+      ]);
+    })
+  ]);
+}
+
 function render() {
   if (!survey) return;
+  const exp = survey.experience || {};
 
   if (stage === 'done' && submittedState) {
-    const card = el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.5rem;' }, [
-      el('h1', {}, 'Thank You!'),
+    const card = el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.25rem;' }, [
+      renderBrandHeader(),
+      el('h1', {}, exp.thankYouTitle || 'Thank You!'),
       el('p', { class: 'muted' }, submittedState.offline
         ? 'Wi-Fi is offline — your response is saved safely and will sync automatically when connected.'
-        : 'Your response has been recorded for the exhibition.'),
+        : (exp.thankYouMessage || 'Your response has been recorded for the exhibition.')),
+      exp.boothBadge ? el('div', { class: 'badge ok', style: 'margin:0.85rem auto;' }, exp.boothBadge) : null,
       submittedState.countdown !== undefined
-        ? el('p', { class: 'badge ok', style: 'margin:1rem auto;' }, `Next visitor in ${submittedState.countdown}s…`)
-        : el('button', { class: 'primary', style: 'margin-top:1rem;', onclick: resetSurvey }, 'Back to Welcome')
+        ? el('div', { style: 'margin-top:0.75rem;' }, [
+            el('span', { class: 'badge' }, `Next visitor in ${submittedState.countdown}s…`),
+            el('div', { style: 'margin-top:0.75rem;' }, el('button', { class: 'sm', onclick: resetSurvey }, 'Done / Next Visitor'))
+          ])
+        : el('div', { style: 'margin-top:1rem;' }, el('button', { class: 'primary', onclick: resetSurvey }, 'Back to Welcome'))
     ]);
-    root.replaceChildren(card);
+
+    const resultsBlock = (!submittedState.offline && exp.showLiveResults)
+      ? renderLiveResultsBlock(submittedState.liveResults)
+      : null;
+
+    root.replaceChildren(card, resultsBlock);
     return;
   }
 
@@ -187,7 +278,8 @@ function render() {
     return;
   }
 
-  const requiredQs = survey.questions.filter(q => q.required);
+  const visibleQs = getVisibleQuestions();
+  const requiredQs = visibleQs.filter(q => q.required);
   const doneReq = requiredQs.filter(isAnswered).length;
   const pct = requiredQs.length ? Math.round((doneReq / requiredQs.length) * 100) : 100;
   const pendingCount = getQueue().length;
@@ -202,6 +294,7 @@ function render() {
   ]);
 
   const intro = el('div', { class: 'card' }, [
+    renderBrandHeader(),
     el('div', { class: 'row between' }, [
       el('h1', {}, survey.title),
       survey.welcome?.enabled !== false
@@ -211,7 +304,7 @@ function render() {
     el('p', { class: 'muted' }, survey.subtitle)
   ]);
 
-  const qCards = survey.questions.map((q, idx) => {
+  const qCards = visibleQs.map((q, idx) => {
     const children = [
       el('div', { class: 'row between' }, [
         el('strong', {}, `${idx + 1}. ${q.prompt}`),
@@ -277,12 +370,13 @@ function render() {
     ])
   ]);
 
-  const errorBanner = el('p', { id: 'submit-err', style: 'color:#fda4af; display:none;' });
+  const errorBanner = el('p', { id: 'submit-err', style: 'color:#f43f5e; display:none;' });
   const submitBtn = el('button', {
     class: 'primary',
     style: 'width:100%; font-size:1.05rem;',
     onclick: async () => {
-      const missing = survey.questions.find(q => q.required && !isAnswered(q));
+      const currentVisible = getVisibleQuestions();
+      const missing = currentVisible.find(q => q.required && !isAnswered(q));
       if (missing) {
         errorBanner.textContent = `Please answer: "${missing.prompt}"`;
         errorBanner.style.display = 'block';
@@ -299,8 +393,19 @@ function render() {
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
         stage = 'done';
-        submittedState = { offline: res.offline, countdown: isKiosk ? 4 : undefined };
+        const autoResetSec = isKiosk ? (exp.showLiveResults ? 8 : 4) : undefined;
+        submittedState = { offline: res.offline, countdown: autoResetSec, liveResults: null };
         render();
+
+        if (!res.offline && exp.showLiveResults) {
+          fetch('/api/results').then(r => r.ok ? r.json() : null).then(data => {
+            if (stage === 'done' && submittedState) {
+              submittedState.liveResults = data;
+              render();
+            }
+          }).catch(() => {});
+        }
+
         if (isKiosk) {
           const timer = setInterval(() => {
             if (!submittedState || stage !== 'done') return clearInterval(timer);
