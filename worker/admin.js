@@ -1,4 +1,4 @@
-mport {
+import {
   VALID_TYPES, VALID_THEMES, DEFAULT_WELCOME, DEFAULT_EXPERIENCE, DEFAULT_PAGE_CFG,
   cleanSlug, parseSetting, sanitizeUrl, isQuestionVisible, logActivity, json
 } from './utils.js';
