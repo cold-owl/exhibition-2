@@ -82,6 +82,10 @@ export async function handleUpdateWelcome(request, form, session, env) {
   if (!headline) return json({ error: 'Headline is required' }, 400);
   const clean = {
     enabled: body.enabled !== false,
+    showcaseMode: body.showcaseMode !== false,
+    showLiveCount: body.showLiveCount !== false,
+    showDemoCard: body.showDemoCard !== false,
+    demoPrompt: typeof body.demoPrompt === 'string' ? body.demoPrompt.trim().slice(0, 140) : DEFAULT_WELCOME.demoPrompt,
     badge: typeof body.badge === 'string' ? body.badge.trim().slice(0, 50) : '',
     headline,
     description: typeof body.description === 'string' ? body.description.trim().slice(0, 400) : '',
@@ -103,6 +107,7 @@ export async function handleUpdateExperience(request, form, session, env) {
     brandName: typeof body.brandName === 'string' ? body.brandName.trim().slice(0, 60) : '',
     logoUrl: sanitizeUrl(body.logoUrl),
     showLiveResults: body.showLiveResults !== false,
+    soundEnabled: body.soundEnabled !== false,
     thankYouTitle: (typeof body.thankYouTitle === 'string' && body.thankYouTitle.trim()) ? body.thankYouTitle.trim().slice(0, 80) : 'Thank You!',
     thankYouMessage: (typeof body.thankYouMessage === 'string' && body.thankYouMessage.trim()) ? body.thankYouMessage.trim().slice(0, 300) : 'Your response has been recorded.',
     boothBadge: typeof body.boothBadge === 'string' ? body.boothBadge.trim().slice(0, 100) : ''

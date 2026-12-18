@@ -12,16 +12,18 @@ export async function handleGetSurvey(url, env) {
   }
 
   const form = await resolvePublicForm(explicitKey, env);
-  const [surveyRes, welcomeRes, expRes] = await env.DB.batch([
+  const [surveyRes, welcomeRes, expRes, totalRes] = await env.DB.batch([
     env.DB.prepare('SELECT version, title, subtitle, questions_json, updated_at FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 1').bind(form.id),
     env.DB.prepare('SELECT value_json FROM settings WHERE org_id = ? AND key = ?').bind(form.id, 'welcome'),
-    env.DB.prepare('SELECT value_json FROM settings WHERE org_id = ? AND key = ?').bind(form.id, 'experience')
+    env.DB.prepare('SELECT value_json FROM settings WHERE org_id = ? AND key = ?').bind(form.id, 'experience'),
+    env.DB.prepare(`SELECT SUM(count) AS total FROM aggregates WHERE org_id = ? AND metric_key = 'meta' AND option_key = 'total'`).bind(form.id)
   ]);
   const s = surveyRes.results[0];
   return json({
     isDirectory: false,
     form: { id: form.id, slug: form.slug, name: form.name },
     version: s.version, title: s.title, subtitle: s.subtitle,
+    totalResponses: totalRes.results[0]?.total || 0,
     questions: JSON.parse(s.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order),
     welcome: parseSetting(welcomeRes.results[0], DEFAULT_WELCOME),
     experience: parseSetting(expRes.results[0], DEFAULT_EXPERIENCE),

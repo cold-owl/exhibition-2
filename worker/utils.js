@@ -4,16 +4,20 @@ export const VALID_THEMES = new Set(['cyber', 'emerald', 'sunset', 'royal', 'day
 
 export const DEFAULT_WELCOME = {
   enabled: true,
+  showcaseMode: true,
+  showLiveCount: true,
+  showDemoCard: true,
+  demoPrompt: 'Tap a mood below to test the interactive sound & glow:',
   badge: 'INTERACTIVE EXHIBITION',
   headline: 'Sports & Society Exhibition',
   description: 'Share your perspective in under 60 seconds and watch our live exhibition insights update in real time.',
   highlights: ['⚡ Under 60 seconds', '🔒 100% Anonymous', '📊 Live Wall Results'],
   buttonText: 'Start Survey →',
-  footerNote: 'Tap above to begin'
+  footerNote: 'No login required • Works on any phone'
 };
 
 export const DEFAULT_EXPERIENCE = {
-  themePreset: 'cyber', brandName: '', logoUrl: '', showLiveResults: true,
+  themePreset: 'cyber', brandName: '', logoUrl: '', showLiveResults: true, soundEnabled: true,
   thankYouTitle: 'Thank You!', thankYouMessage: 'Your response has been recorded for the exhibition.', boothBadge: ''
 };
 

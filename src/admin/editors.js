@@ -5,14 +5,23 @@ export function renderWelcomeEditor(ctx) {
   const previewHost = el('div', { class: 'preview-frame' });
   const updatePreview = () => {
     if (!draftWelcome.enabled) { previewHost.replaceChildren(el('div', { class: 'card' }, [el('h3', {}, 'Welcome Page Disabled'), el('p', { class: 'muted' }, 'Visitors go directly to Question 1.')])); return; }
-    previewHost.replaceChildren(el('div', { class: 'card welcome-card', style: 'margin-top:0;' }, [
-      draftWelcome.badge ? el('div', { class: 'welcome-badge' }, draftWelcome.badge) : null,
-      el('h1', {}, draftWelcome.headline || 'Welcome'),
-      draftWelcome.description ? el('p', { class: 'welcome-desc' }, draftWelcome.description) : null,
-      draftWelcome.highlights?.length ? el('div', { class: 'highlight-pills' }, draftWelcome.highlights.filter(Boolean).map(h => el('span', { class: 'highlight-pill' }, h))) : null,
-      el('button', { type: 'button', class: 'primary welcome-cta' }, draftWelcome.buttonText || 'Start Survey →'),
-      draftWelcome.footerNote ? el('p', { class: 'muted', style: 'margin-top:1rem;' }, draftWelcome.footerNote) : null
-    ]));
+    previewHost.replaceChildren(...[
+      el('div', { class: 'card welcome-hero', style: 'margin-top:0;' }, [
+        draftWelcome.showLiveCount !== false ? el('div', { style: 'margin-bottom:0.65rem;' }, el('span', { class: 'badge ok' }, '● LIVE • 42 Responses')) : null,
+        draftWelcome.badge ? el('div', { class: 'welcome-badge' }, draftWelcome.badge) : null,
+        el('h1', {}, draftWelcome.headline || 'Welcome'),
+        draftWelcome.description ? el('p', { class: 'welcome-desc' }, draftWelcome.description) : null,
+        el('button', { type: 'button', class: 'primary welcome-cta' }, draftWelcome.buttonText || 'Start Survey →'),
+        draftWelcome.footerNote ? el('p', { class: 'muted', style: 'margin-top:0.85rem;' }, draftWelcome.footerNote) : null
+      ]),
+      (draftWelcome.showcaseMode !== false && draftWelcome.showDemoCard !== false) ? el('div', { class: 'demo-box' }, [
+        el('div', { class: 'muted' }, draftWelcome.demoPrompt || 'Tap a mood below to test sound & glow:'),
+        el('div', { class: 'demo-pill-row' }, ['🔥 Excited', '💡 Curious', '🚀 Inspired'].map(m => el('span', { class: 'highlight-pill' }, m)))
+      ]) : null,
+      draftWelcome.highlights?.length ? el('div', { class: 'demo-grid' }, draftWelcome.highlights.filter(Boolean).slice(0, 3).map((h, i) =>
+        el('div', { class: 'card demo-step-card' }, [el('div', { class: 'demo-step-num' }, `0${i + 1} / HIGHLIGHT`), el('strong', {}, h)])
+      )) : null
+    ].filter(Boolean));
   };
   const field = (label, val, onInput, isArea = false) => {
     const inp = isArea ? el('textarea', { oninput: e => { onInput(e.target.value); updatePreview(); } }) : el('input', { type: 'text', value: val || '', oninput: e => { onInput(e.target.value); updatePreview(); } });
@@ -24,11 +33,18 @@ export function renderWelcomeEditor(ctx) {
 
   return el('div', { class: 'grid-2' }, [
     el('div', { class: 'card' }, [
-      el('div', { class: 'row between' }, [el('h3', {}, 'Welcome Page Settings'), el('button', { class: `sm ${draftWelcome.enabled ? 'primary' : ''}`, onclick: () => { draftWelcome.enabled = !draftWelcome.enabled; ctx.render(); } }, draftWelcome.enabled ? 'Welcome: ON' : 'Welcome: OFF')]),
+      el('h3', {}, 'Welcome / Demo Page Settings'),
+      el('div', { class: 'row', style: 'margin:0.5rem 0;' }, [
+        el('button', { class: `sm ${draftWelcome.enabled ? 'primary' : ''}`, onclick: () => { draftWelcome.enabled = !draftWelcome.enabled; ctx.render(); } }, draftWelcome.enabled ? 'Welcome: ON' : 'Welcome: OFF'),
+        el('button', { class: `sm ${draftWelcome.showcaseMode !== false ? 'primary' : ''}`, onclick: () => { draftWelcome.showcaseMode = draftWelcome.showcaseMode === false; ctx.render(); } }, draftWelcome.showcaseMode !== false ? 'Demo Showcase: ON' : 'Classic Card'),
+        el('button', { class: `sm ${draftWelcome.showLiveCount !== false ? 'primary' : ''}`, onclick: () => { draftWelcome.showLiveCount = draftWelcome.showLiveCount === false; ctx.render(); } }, draftWelcome.showLiveCount !== false ? 'Live Count: ON' : 'Live Count: OFF'),
+        el('button', { class: `sm ${draftWelcome.showDemoCard !== false ? 'primary' : ''}`, onclick: () => { draftWelcome.showDemoCard = draftWelcome.showDemoCard === false; ctx.render(); } }, draftWelcome.showDemoCard !== false ? 'Interactive Demo Box: ON' : 'Demo Box: OFF')
+      ]),
       field('Top Badge', draftWelcome.badge, v => { draftWelcome.badge = v; }),
       field('Main Headline', draftWelcome.headline, v => { draftWelcome.headline = v; }),
       field('Welcome Message', draftWelcome.description, v => { draftWelcome.description = v; }, true),
-      el('label', { class: 'muted', style: 'display:block; margin-top:0.75rem;' }, 'Highlight Pills (up to 3)'),
+      field('Interactive Demo Prompt', draftWelcome.demoPrompt, v => { draftWelcome.demoPrompt = v; }),
+      el('label', { class: 'muted', style: 'display:block; margin-top:0.75rem;' }, 'Showcase Feature Cards (up to 3)'),
       ...draftWelcome.highlights.slice(0, 3).map((h, i) => el('input', { type: 'text', style: 'margin-top:0.4rem;', value: h, oninput: e => { draftWelcome.highlights[i] = e.target.value; updatePreview(); } })),
       field('Start Button Text', draftWelcome.buttonText, v => { draftWelcome.buttonText = v; }),
       field('Small Note Below Button', draftWelcome.footerNote, v => { draftWelcome.footerNote = v; }),
@@ -38,7 +54,7 @@ export function renderWelcomeEditor(ctx) {
           const res = await fetch(`/api/admin/welcome${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftWelcome) });
           const d = await res.json().catch(() => ({}));
           if (!res.ok) return ctx.notify(`Error: ${d.error}`);
-          await ctx.reload('Welcome page updated live!', { welcome: d.welcome });
+          await ctx.reload('Welcome demo page updated live!', { welcome: d.welcome });
         }
       }, 'Save Welcome Page')
     ]),
@@ -74,12 +90,18 @@ export function renderExperienceEditor(ctx) {
 
   return el('div', { class: 'grid-2' }, [
     el('div', { class: 'card' }, [
-      el('h3', {}, 'Theme & School Branding'),
+      el('h3', {}, 'Theme, Sound & School Branding'),
       el('div', { class: 'row', style: 'margin-top:0.45rem;' }, presets.map(([id, lbl]) => el('button', { type: 'button', class: `sm ${draftExp.themePreset === id ? 'primary' : ''}`, onclick: () => { draftExp.themePreset = id; ctx.render(); } }, lbl))),
       field('School / Booth Name', draftExp.brandName, v => { draftExp.brandName = v; }, 'e.g. St. Xavier Science Booth'),
       field('Logo Image URL (https://...)', draftExp.logoUrl, v => { draftExp.logoUrl = v; }, 'https://example.com/logo.png'),
       el('hr', { style: 'border:0; border-top:1px solid var(--border); margin:1.1rem 0;' }),
-      el('div', { class: 'row between' }, [el('h3', { style: 'margin:0;' }, 'After-Submit Experience'), el('button', { type: 'button', class: `sm ${draftExp.showLiveResults ? 'primary' : ''}`, onclick: () => { draftExp.showLiveResults = !draftExp.showLiveResults; ctx.render(); } }, draftExp.showLiveResults ? 'Live Results: ON' : 'Live Results: OFF')]),
+      el('div', { class: 'row between' }, [
+        el('h3', { style: 'margin:0;' }, 'Audio & After-Submit'),
+        el('div', { class: 'row' }, [
+          el('button', { type: 'button', class: `sm ${draftExp.soundEnabled !== false ? 'primary' : ''}`, onclick: () => { draftExp.soundEnabled = draftExp.soundEnabled === false; ctx.render(); } }, draftExp.soundEnabled !== false ? '🔊 Sound FX: ON' : '🔇 Sound FX: OFF'),
+          el('button', { type: 'button', class: `sm ${draftExp.showLiveResults ? 'primary' : ''}`, onclick: () => { draftExp.showLiveResults = !draftExp.showLiveResults; ctx.render(); } }, draftExp.showLiveResults ? 'Live Results: ON' : 'Live Results: OFF')
+        ])
+      ]),
       field('Thank-You Headline', draftExp.thankYouTitle, v => { draftExp.thankYouTitle = v; }),
       field('Thank-You Message', draftExp.thankYouMessage, v => { draftExp.thankYouMessage = v; }, '', true),
       field('Reward / Booth Pass Badge', draftExp.boothBadge, v => { draftExp.boothBadge = v; }, 'e.g. Show at Desk 2 for a sticker!'),
@@ -89,7 +111,7 @@ export function renderExperienceEditor(ctx) {
           const res = await fetch(`/api/admin/experience${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftExp) });
           const d = await res.json().catch(() => ({}));
           if (!res.ok) return ctx.notify(`Error: ${d.error}`);
-          await ctx.reload('Theme & branding saved live!', { exp: d.experience });
+          await ctx.reload('Theme, sound & branding saved live!', { exp: d.experience });
         }
       }, 'Save Theme & Experience')
     ]),
