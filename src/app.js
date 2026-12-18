@@ -1,11 +1,13 @@
-const CACHE_SURVEY_KEY = 'exhibition_survey_cache';
-const QUEUE_KEY = 'exhibition_offline_queue';
+const params = new URLSearchParams(location.search);
+const orgSlug = (params.get('org') || 'default').toLowerCase().replace(/[^a-z0-9-]/g, '') || 'default';
+const isKiosk = params.get('kiosk') === '1';
 
-const isKiosk = new URLSearchParams(location.search).get('kiosk') === '1';
+const CACHE_SURVEY_KEY = `exhibition_survey_cache_${orgSlug}`;
+const QUEUE_KEY = 'exhibition_offline_queue';
 const root = document.getElementById('app');
 
 let survey = null;
-let stage = 'welcome'; // 'welcome' | 'survey' | 'done'
+let stage = 'welcome';
 let answers = {};
 let demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
 let startTime = Date.now();
@@ -95,21 +97,16 @@ function getVisibleQuestions() {
   const visibleQs = [];
 
   for (const q of survey.questions) {
-    if (q.active === false) {
-      visibleMap.set(q.id, false);
-      continue;
-    }
+    if (q.active === false) { visibleMap.set(q.id, false); continue; }
     let show = true;
     const cond = q.condition;
     if (cond && cond.questionId) {
-      if (!visibleMap.get(cond.questionId)) {
-        show = false;
-      } else {
+      if (!visibleMap.get(cond.questionId)) show = false;
+      else {
         const pval = answers[cond.questionId];
         const empty = pval === undefined || pval === null || pval === '' || (Array.isArray(pval) && pval.length === 0);
-        if (empty) {
-          show = false;
-        } else {
+        if (empty) show = false;
+        else {
           const matches = Array.isArray(pval) ? pval.includes(cond.value) : pval === cond.value;
           show = cond.operator === 'not_equals' ? !matches : matches;
         }
@@ -125,7 +122,7 @@ function getVisibleQuestions() {
 function beginSurvey() {
   stage = 'survey';
   startTime = Date.now();
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), deviceType: getDeviceType() }).catch(() => {});
+  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), org: orgSlug, deviceType: getDeviceType() }).catch(() => {});
   render();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -135,25 +132,24 @@ async function loadSurvey() {
   if (cached) {
     survey = JSON.parse(cached);
     applyTheme(survey.experience);
-    if (survey.welcome?.enabled === false) {
-      stage = 'survey';
-      startTime = Date.now();
-    }
+    if (survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
     render();
   }
   try {
-    const res = await fetch('/api/survey');
+    const res = await fetch(`/api/survey?org=${encodeURIComponent(orgSlug)}`);
+    if (res.status === 404) {
+      renderError(`Company or exhibition "${orgSlug}" was not found.`);
+      return;
+    }
     if (res.ok) {
       const fresh = await res.json();
       const prevVersion = survey?.version;
       survey = fresh;
       applyTheme(survey.experience);
+      document.title = survey.title || 'Exhibition Survey';
       localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
       if (prevVersion && prevVersion !== fresh.version) answers = {};
-      if (stage === 'welcome' && fresh.welcome?.enabled === false) {
-        beginSurvey();
-        return;
-      }
+      if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
       if (stage !== 'done') render();
     }
   } catch {
@@ -190,10 +186,7 @@ function renderBrandHeader() {
   const img = exp.logoUrl
     ? el('img', { src: exp.logoUrl, alt: exp.brandName || 'Logo', class: 'brand-logo', onerror: e => { e.target.style.display = 'none'; } })
     : null;
-  return el('div', { class: 'brand-bar' }, [
-    img,
-    exp.brandName ? el('span', { class: 'brand-name' }, exp.brandName) : null
-  ]);
+  return el('div', { class: 'brand-bar' }, [img, exp.brandName ? el('span', { class: 'brand-name' }, exp.brandName) : null]);
 }
 
 function renderWelcome() {
@@ -210,10 +203,10 @@ function renderWelcome() {
     w.footerNote ? el('p', { class: 'muted', style: 'margin-top:1.1rem;' }, w.footerNote) : null
   ]);
 
+  const adminHref = orgSlug === 'default' ? '/admin.html' : `/admin.html?org=${encodeURIComponent(orgSlug)}`;
   const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' },
-    el('a', { href: '/admin.html', class: 'muted' }, 'Organizer Admin Dashboard')
+    el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
-
   root.replaceChildren(card, adminLink);
 }
 
@@ -273,10 +266,7 @@ function render() {
     return;
   }
 
-  if (stage === 'welcome' && survey.welcome?.enabled !== false) {
-    renderWelcome();
-    return;
-  }
+  if (stage === 'welcome' && survey.welcome?.enabled !== false) { renderWelcome(); return; }
 
   const visibleQs = getVisibleQuestions();
   const requiredQs = visibleQs.filter(q => q.required);
@@ -297,9 +287,7 @@ function render() {
     renderBrandHeader(),
     el('div', { class: 'row between' }, [
       el('h1', {}, survey.title),
-      survey.welcome?.enabled !== false
-        ? el('button', { class: 'sm', onclick: () => { stage = 'welcome'; render(); } }, '← Welcome')
-        : null
+      survey.welcome?.enabled !== false ? el('button', { class: 'sm', onclick: () => { stage = 'welcome'; render(); } }, '← Welcome') : null
     ]),
     el('p', { class: 'muted' }, survey.subtitle)
   ]);
@@ -335,22 +323,14 @@ function render() {
         children.push(el('button', {
           type: 'button',
           class: `option-btn ${active ? 'selected' : ''}`,
-          onclick: () => {
-            answers[q.id] = active ? sel.filter(x => x !== opt) : [...sel, opt];
-            render();
-          }
+          onclick: () => { answers[q.id] = active ? sel.filter(x => x !== opt) : [...sel, opt]; render(); }
         }, `${active ? '☑ ' : '☐ '}${opt}`));
       });
     } else if (q.type === 'short_text') {
-      const ta = el('textarea', {
-        maxlength: '300',
-        placeholder: 'Write a brief response (max 300 characters)…',
-        oninput: e => { answers[q.id] = e.target.value; }
-      });
+      const ta = el('textarea', { maxlength: '300', placeholder: 'Write a brief response (max 300 characters)…', oninput: e => { answers[q.id] = e.target.value; } });
       ta.value = answers[q.id] || '';
       children.push(el('div', { style: 'margin-top:0.6rem;' }, ta));
     }
-
     return el('section', { class: 'card' }, children);
   });
 
@@ -377,19 +357,13 @@ function render() {
     onclick: async () => {
       const currentVisible = getVisibleQuestions();
       const missing = currentVisible.find(q => q.required && !isAnswered(q));
-      if (missing) {
-        errorBanner.textContent = `Please answer: "${missing.prompt}"`;
-        errorBanner.style.display = 'block';
-        return;
-      }
+      if (missing) { errorBanner.textContent = `Please answer: "${missing.prompt}"`; errorBanner.style.display = 'block'; return; }
       submitBtn.disabled = true;
       submitBtn.textContent = 'Submitting…';
       try {
         const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
         const res = await enqueueOrSend('/api/responses', {
-          id: crypto.randomUUID(),
-          answers,
-          demographics,
+          id: crypto.randomUUID(), org: orgSlug, answers, demographics,
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
         stage = 'done';
@@ -398,24 +372,16 @@ function render() {
         render();
 
         if (!res.offline && exp.showLiveResults) {
-          fetch('/api/results').then(r => r.ok ? r.json() : null).then(data => {
-            if (stage === 'done' && submittedState) {
-              submittedState.liveResults = data;
-              render();
-            }
+          fetch(`/api/results?org=${encodeURIComponent(orgSlug)}`).then(r => r.ok ? r.json() : null).then(data => {
+            if (stage === 'done' && submittedState) { submittedState.liveResults = data; render(); }
           }).catch(() => {});
         }
-
         if (isKiosk) {
           const timer = setInterval(() => {
             if (!submittedState || stage !== 'done') return clearInterval(timer);
             submittedState.countdown -= 1;
-            if (submittedState.countdown <= 0) {
-              clearInterval(timer);
-              resetSurvey();
-            } else {
-              render();
-            }
+            if (submittedState.countdown <= 0) { clearInterval(timer); resetSurvey(); }
+            else render();
           }, 1000);
         }
       } catch (err) {
@@ -427,8 +393,9 @@ function render() {
     }
   }, 'Submit Survey');
 
+  const adminHref = orgSlug === 'default' ? '/admin.html' : `/admin.html?org=${encodeURIComponent(orgSlug)}`;
   const footer = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.5rem;' },
-    el('a', { href: '/admin.html', class: 'muted' }, 'Organizer Admin Dashboard')
+    el('a', { href: adminHref, class: 'muted' }, 'Organizer Admin Dashboard')
   );
 
   root.replaceChildren(header, intro, ...qCards, demoCard, errorBanner, submitBtn, footer);
