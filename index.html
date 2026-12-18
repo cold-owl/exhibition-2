@@ -5,14 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#050814" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <title>Exhibition Survey</title>
+  <title>Admin — Exhibition Survey</title>
+  <script>
+    if (/[?&](form|org|kiosk)=/i.test(location.search)) {
+      location.replace('/survey.html' + location.search);
+    }
+  </script>
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <main class="container" id="app"></main>
+  <main class="container wide" id="admin-app"></main>
   <footer class="site-footer no-print">
     By <span class="author-glow">Dhrishit Saikia</span>
   </footer>
-  <script type="module" src="/src/app.js"></script>
+  <script type="module" src="/src/admin/main.js"></script>
 </body>
 </html>
