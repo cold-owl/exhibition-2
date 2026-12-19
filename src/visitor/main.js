@@ -1,4 +1,4 @@
-import { el, applyTheme, getDeviceType, getQueue, enqueueOrSend, flushQueue } from '../shared/dom.js';
+import { uid, el, applyTheme, getDeviceType, getQueue, enqueueOrSend, flushQueue } from '../shared/dom.js';
 import { isMuted, toggleMute, playTap, playStart, playSuccess, playError } from '../shared/sound.js';
 
 const params = new URLSearchParams(location.search);
@@ -9,13 +9,14 @@ const root = document.getElementById('app');
 
 let survey = null, stage = 'welcome', answers = {}, demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
 let startTime = Date.now(), submittedState = null, demoMood = '', welcomeResults = null, showWelcomeResults = false;
+let surveyDom = null;
 
 const activeSlug = () => survey?.form?.slug || explicitForm || 'default';
 const soundOn = () => survey?.experience?.soundEnabled !== false;
 
-function getVisibleQuestions() {
-  if (!survey || survey.isDirectory) return [];
-  const visibleMap = new Map(), visibleQs = [];
+function getVisibleSet() {
+  const visibleMap = new Map();
+  if (!survey || survey.isDirectory) return visibleMap;
   for (const q of survey.questions) {
     if (q.active === false) { visibleMap.set(q.id, false); continue; }
     let show = true;
@@ -32,15 +33,15 @@ function getVisibleQuestions() {
       }
     }
     visibleMap.set(q.id, show);
-    if (show) visibleQs.push(q); else delete answers[q.id];
+    if (!show) delete answers[q.id];
   }
-  return visibleQs;
+  return visibleMap;
 }
 
 function beginSurvey() {
   playStart(soundOn());
-  stage = 'survey'; startTime = Date.now(); showWelcomeResults = false;
-  enqueueOrSend('/api/starts', { id: crypto.randomUUID(), form: activeSlug(), deviceType: getDeviceType() }).catch(() => {});
+  stage = 'survey'; startTime = Date.now(); showWelcomeResults = false; surveyDom = null;
+  enqueueOrSend('/api/starts', { id: uid(), form: activeSlug(), deviceType: getDeviceType() }).catch(() => {});
   render(); window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -63,9 +64,9 @@ async function loadSurvey() {
     if (fresh.isDirectory) { applyTheme({ themePreset: 'cyber' }); document.title = fresh.directory?.hubTitle || 'Exhibition Portal'; render(); return; }
     applyTheme(survey.experience);
     document.title = survey.form?.name || survey.title || 'Exhibition Survey';
-    if (prevVersion && prevVersion !== fresh.version) answers = {};
+    if (prevVersion && prevVersion !== fresh.version) { answers = {}; surveyDom = null; }
     if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
-    if (stage !== 'done') render();
+    if (stage !== 'done' && !surveyDom) render();
   } catch (err) {
     if (!survey) renderError(`Unable to load survey (${err?.message || 'offline'}).`);
   }
@@ -80,22 +81,20 @@ const isAnswered = q => q.type === 'multi_choice' ? (Array.isArray(answers[q.id]
 
 function resetSurvey() {
   answers = {}; demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
-  submittedState = null; demoMood = ''; showWelcomeResults = false;
+  submittedState = null; demoMood = ''; showWelcomeResults = false; surveyDom = null;
   if (survey?.welcome?.enabled !== false) { stage = 'welcome'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   else beginSurvey();
 }
 
-function soundToggleBtn() {
+function makeSoundBtn() {
   if (!soundOn()) return null;
-  const muted = isMuted();
-  return el('button', {
-    type: 'button', class: 'sm',
-    onclick: () => {
-      const nowMuted = toggleMute();
-      if (!nowMuted) playTap(true);
-      render();
-    }
-  }, muted ? '🔇 Muted' : '🔊 Sound');
+  const btn = el('button', { type: 'button', class: 'sm' }, isMuted() ? '🔇 Muted' : '🔊 Sound');
+  btn.onclick = () => {
+    const nowMuted = toggleMute();
+    btn.textContent = nowMuted ? '🔇 Muted' : '🔊 Sound';
+    if (!nowMuted) playTap(true);
+  };
+  return btn;
 }
 
 function renderBrandHeader() {
@@ -146,15 +145,30 @@ function renderLiveResultsBlock(results) {
 
 function renderWelcomeShowcase() {
   const w = survey.welcome || {}, exp = survey.experience || {};
-  const liveCount = survey.totalResponses ?? 0;
-  const qCount = survey.questions?.length || 0;
+  const liveCount = survey.totalResponses ?? 0, qCount = survey.questions?.length || 0;
 
   const topStrip = el('div', { class: 'welcome-top-bar' }, [
-    w.showLiveCount !== false
-      ? el('span', { class: 'badge ok' }, [el('span', { class: 'live-dot' }), `LIVE • ${liveCount} Responses`])
-      : el('span', {}),
-    soundToggleBtn()
+    w.showLiveCount !== false ? el('span', { class: 'badge ok' }, [el('span', { class: 'live-dot' }), `LIVE • ${liveCount} Responses`]) : el('span', {}),
+    makeSoundBtn()
   ]);
+
+  const peekHost = el('div');
+  const peekBtn = exp.showLiveResults ? el('button', {
+    type: 'button',
+    onclick: () => {
+      playTap(soundOn());
+      showWelcomeResults = !showWelcomeResults;
+      peekBtn.textContent = showWelcomeResults ? 'Hide Live Poll' : '📊 Live Poll Peek';
+      if (!showWelcomeResults) { peekHost.replaceChildren(); return; }
+      peekHost.replaceChildren(renderLiveResultsBlock(welcomeResults));
+      if (!welcomeResults) {
+        fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(d => {
+          welcomeResults = d;
+          if (showWelcomeResults) peekHost.replaceChildren(...[renderLiveResultsBlock(d)].filter(Boolean));
+        }).catch(() => {});
+      }
+    }
+  }, '📊 Live Poll Peek') : null;
 
   const heroCard = el('section', { class: 'card welcome-hero' }, [
     renderBrandHeader(),
@@ -163,51 +177,190 @@ function renderWelcomeShowcase() {
     w.description ? el('p', { class: 'welcome-desc' }, w.description) : null,
     el('div', { class: 'hero-actions' }, [
       el('button', { class: 'primary welcome-cta', onclick: beginSurvey }, w.buttonText || 'Start Survey →'),
-      exp.showLiveResults ? el('button', {
-        type: 'button',
-        onclick: () => {
-          playTap(soundOn());
-          showWelcomeResults = !showWelcomeResults;
-          render();
-          if (showWelcomeResults && !welcomeResults) {
-            fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(d => { welcomeResults = d; render(); }).catch(() => {});
-          }
-        }
-      }, showWelcomeResults ? 'Hide Live Poll' : '📊 Live Poll Peek') : null
+      peekBtn
     ]),
     w.footerNote ? el('p', { class: 'muted', style: 'margin-top:1rem;' }, w.footerNote) : null
   ]);
 
-  const resultsPeek = showWelcomeResults ? renderLiveResultsBlock(welcomeResults) : null;
+  const demoStatus = el('p', { class: 'muted', style: 'margin:0.65rem 0 0; color:var(--cyan); display:none;' });
+  const demoBtns = ['🔥 Excited', '💡 Curious', '🚀 Inspired'].map(m => {
+    const b = el('button', {
+      type: 'button',
+      class: `option-btn ${demoMood === m ? 'selected' : ''}`,
+      onclick: () => {
+        demoMood = m; playTap(soundOn());
+        demoBtns.forEach((btn, idx) => btn.classList.toggle('selected', ['🔥 Excited', '💡 Curious', '🚀 Inspired'][idx] === m));
+        demoStatus.textContent = `Selected "${m}" — tap "${w.buttonText || 'Start Survey →'}" above to begin!`;
+        demoStatus.style.display = 'block';
+      }
+    }, m);
+    return b;
+  });
 
   const demoWidget = (w.showcaseMode !== false && w.showDemoCard !== false) ? el('div', { class: 'demo-box' }, [
     el('div', { class: 'muted', style: 'font-weight:600;' }, w.demoPrompt || 'Tap a mood below to test the interactive sound & glow:'),
-    el('div', { class: 'demo-pill-row' }, ['🔥 Excited', '💡 Curious', '🚀 Inspired'].map(m =>
-      el('button', {
-        type: 'button',
-        class: `option-btn ${demoMood === m ? 'selected' : ''}`,
-        onclick: () => { demoMood = m; playTap(soundOn()); render(); }
-      }, m)
-    )),
-    demoMood ? el('p', { class: 'muted', style: 'margin:0.65rem 0 0; color:var(--cyan);' }, `Selected "${demoMood}" — tap "${w.buttonText || 'Start Survey →'}" above to begin!`) : null
+    el('div', { class: 'demo-pill-row' }, demoBtns),
+    demoStatus
   ]) : null;
 
   const stepsGrid = (w.showcaseMode !== false && w.highlights?.length) ? el('div', { class: 'demo-grid' }, [
-    ...w.highlights.slice(0, 3).map((h, i) => el('div', { class: 'card demo-step-card' }, [
-      el('div', { class: 'demo-step-num' }, `0${i + 1} / HIGHLIGHT`),
-      el('strong', {}, h)
-    ])),
-    w.highlights.length < 3 ? el('div', { class: 'card demo-step-card' }, [
-      el('div', { class: 'demo-step-num' }, 'QUESTIONS'),
-      el('strong', {}, `${qCount} Quick Questions`)
-    ]) : null
+    ...w.highlights.slice(0, 3).map((h, i) => el('div', { class: 'card demo-step-card' }, [el('div', { class: 'demo-step-num' }, `0${i + 1} / HIGHLIGHT`), el('strong', {}, h)])),
+    w.highlights.length < 3 ? el('div', { class: 'card demo-step-card' }, [el('div', { class: 'demo-step-num' }, 'QUESTIONS'), el('strong', {}, `${qCount} Quick Questions`)]) : null
   ]) : (w.highlights?.length ? el('div', { class: 'highlight-pills' }, w.highlights.map(h => el('span', { class: 'highlight-pill' }, h))) : null);
 
   const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.35rem;' },
     el('a', { href: `/admin.html?form=${encodeURIComponent(activeSlug())}`, class: 'muted' }, 'Organizer Admin Dashboard')
   );
 
-  root.replaceChildren(...[topStrip, heroCard, resultsPeek, demoWidget, stepsGrid, adminLink].filter(Boolean));
+  root.replaceChildren(...[topStrip, heroCard, peekHost, demoWidget, stepsGrid, adminLink].filter(Boolean));
+}
+
+function updateSurveyUI() {
+  if (!surveyDom) return;
+  const visibleMap = getVisibleSet();
+  let visibleNum = 0, reqTotal = 0, reqDone = 0;
+
+  for (const item of surveyDom.items) {
+    const show = visibleMap.get(item.q.id) !== false;
+    item.card.style.display = show ? '' : 'none';
+    if (!show) continue;
+    visibleNum += 1;
+    item.titleEl.textContent = `${visibleNum}. ${item.q.prompt}`;
+    if (item.q.required) { reqTotal += 1; if (isAnswered(item.q)) reqDone += 1; }
+
+    if (item.q.type === 'single_choice' || item.q.type === 'rating_5') {
+      for (const [opt, btn] of item.btnEntries) btn.classList.toggle('selected', answers[item.q.id] === opt);
+    } else if (item.q.type === 'multi_choice') {
+      const sel = Array.isArray(answers[item.q.id]) ? answers[item.q.id] : [];
+      for (const [opt, btn] of item.btnEntries) {
+        const active = sel.includes(opt);
+        btn.classList.toggle('selected', active);
+        btn.textContent = `${active ? '☑ ' : '☐ '}${opt}`;
+      }
+    }
+  }
+
+  const pct = reqTotal ? Math.round((reqDone / reqTotal) * 100) : 100;
+  surveyDom.progressFill.style.width = `${pct}%`;
+  if (surveyDom.progressLabel) surveyDom.progressLabel.textContent = `${reqDone}/${reqTotal} required`;
+}
+
+function renderSurveyScreen() {
+  const pendingCount = getQueue().length;
+  const progressFill = el('div', { class: 'progress-fill', style: 'width:0%' });
+  const progressLabel = isKiosk ? null : el('span', { class: 'muted' }, '0/0 required');
+
+  const items = survey.questions.map(q => {
+    const titleEl = el('strong', {}, q.prompt);
+    const children = [el('div', { class: 'row between' }, [titleEl, el('span', { class: 'muted' }, q.required ? 'Required' : 'Optional')])];
+    const btnEntries = [];
+
+    if (q.type === 'single_choice') {
+      q.options.forEach(opt => {
+        const b = el('button', { type: 'button', class: 'option-btn', onclick: () => { answers[q.id] = opt; playTap(soundOn()); updateSurveyUI(); } }, opt);
+        btnEntries.push([opt, b]); children.push(b);
+      });
+    } else if (q.type === 'rating_5') {
+      const row = el('div', { class: 'rating-row' });
+      q.options.forEach(opt => {
+        const b = el('button', { type: 'button', class: 'option-btn', onclick: () => { answers[q.id] = opt; playTap(soundOn()); updateSurveyUI(); } }, opt);
+        btnEntries.push([opt, b]); row.appendChild(b);
+      });
+      children.push(row);
+    } else if (q.type === 'multi_choice') {
+      q.options.forEach(opt => {
+        const b = el('button', {
+          type: 'button', class: 'option-btn',
+          onclick: () => {
+            const sel = Array.isArray(answers[q.id]) ? answers[q.id] : [];
+            answers[q.id] = sel.includes(opt) ? sel.filter(x => x !== opt) : [...sel, opt];
+            playTap(soundOn()); updateSurveyUI();
+          }
+        }, `☐ ${opt}`);
+        btnEntries.push([opt, b]); children.push(b);
+      });
+    } else if (q.type === 'short_text') {
+      const ta = el('textarea', { maxlength: '300', placeholder: 'Write a brief response (max 300 characters)…', oninput: e => { answers[q.id] = e.target.value; } });
+      ta.value = answers[q.id] || '';
+      children.push(el('div', { style: 'margin-top:0.6rem;' }, ta));
+    }
+
+    return { q, card: el('section', { class: 'card' }, children), titleEl, btnEntries };
+  });
+
+  surveyDom = { items, progressFill, progressLabel };
+
+  const makeSelect = (label, key, opts) => el('div', { style: 'flex:1; min-width:150px;' }, [
+    el('label', { class: 'muted' }, label),
+    el('select', { onchange: e => { demographics[key] = e.target.value; playTap(soundOn()); } }, opts.map(o => el('option', { value: o, selected: demographics[key] === o ? 'selected' : null }, o)))
+  ]);
+
+  const errorBanner = el('p', { style: 'color:#f43f5e; display:none;' });
+  const submitBtn = el('button', {
+    class: 'primary', style: 'width:100%; font-size:1.05rem;',
+    onclick: async () => {
+      const visibleMap = getVisibleSet();
+      const missingItem = items.find(it => visibleMap.get(it.q.id) && it.q.required && !isAnswered(it.q));
+      if (missingItem) {
+        playError(soundOn());
+        errorBanner.textContent = `Please answer: "${missingItem.q.prompt}"`;
+        errorBanner.style.display = 'block';
+        missingItem.card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      submitBtn.disabled = true; submitBtn.textContent = 'Submitting…';
+      try {
+        const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
+        const res = await enqueueOrSend('/api/responses', { id: uid(), form: activeSlug(), answers, demographics, metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime } });
+        playSuccess(soundOn());
+        surveyDom = null; stage = 'done';
+        submittedState = { offline: res.offline, countdown: isKiosk ? (survey.experience?.showLiveResults ? 8 : 4) : undefined, liveResults: null };
+        render();
+        if (!res.offline && survey.experience?.showLiveResults) {
+          fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(data => { if (stage === 'done' && submittedState) { submittedState.liveResults = data; render(); } }).catch(() => {});
+        }
+        if (isKiosk) {
+          const t = setInterval(() => {
+            if (!submittedState || stage !== 'done') return clearInterval(t);
+            submittedState.countdown -= 1;
+            if (submittedState.countdown <= 0) { clearInterval(t); resetSurvey(); } else render();
+          }, 1000);
+        }
+      } catch (err) {
+        playError(soundOn());
+        errorBanner.textContent = err.message; errorBanner.style.display = 'block';
+        submitBtn.disabled = false; submitBtn.textContent = 'Submit Survey';
+      }
+    }
+  }, 'Submit Survey');
+
+  root.replaceChildren(...[
+    el('div', { class: 'sticky-bar' }, [
+      el('div', { class: 'row between' }, [
+        el('span', { class: `badge ${navigator.onLine ? 'ok' : 'warn'}` }, navigator.onLine ? (pendingCount ? `Syncing ${pendingCount}…` : '● Online') : '● Offline Queue Active'),
+        el('div', { class: 'row', style: 'gap:0.45rem;' }, [makeSoundBtn(), isKiosk ? el('span', { class: 'badge' }, 'Kiosk Mode') : progressLabel])
+      ]),
+      el('div', { class: 'progress-track' }, progressFill)
+    ]),
+    el('div', { class: 'card' }, [
+      renderBrandHeader(),
+      el('div', { class: 'row between' }, [el('h1', {}, survey.title), survey.welcome?.enabled !== false ? el('button', { class: 'sm', onclick: () => { playTap(soundOn()); surveyDom = null; stage = 'welcome'; render(); } }, '← Welcome') : null]),
+      el('p', { class: 'muted' }, survey.subtitle)
+    ]),
+    ...items.map(it => it.card),
+    el('section', { class: 'card' }, [
+      el('h3', {}, 'Optional Demographics'),
+      el('div', { class: 'row', style: 'margin-top:0.5rem;' }, [
+        makeSelect('Age Group', 'ageGroup', ['Skipped', 'Under 18', '18–24', '25–34', '35–49', '50+']),
+        makeSelect('Gender', 'gender', ['Skipped', 'Female', 'Male', 'Non-binary', 'Prefer not to say']),
+        makeSelect('Background', 'occupation', ['Skipped', 'Student', 'Educator', 'Athlete', 'Professional', 'Other'])
+      ])
+    ]),
+    errorBanner, submitBtn,
+    isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.5rem;' }, el('a', { href: `/admin.html?form=${encodeURIComponent(activeSlug())}`, class: 'muted' }, 'Organizer Admin Dashboard'))
+  ].filter(Boolean));
+
+  updateSurveyUI();
 }
 
 function render() {
@@ -232,93 +385,10 @@ function render() {
   }
 
   if (stage === 'welcome' && survey.welcome?.enabled !== false) return renderWelcomeShowcase();
-
-  const visibleQs = getVisibleQuestions(), requiredQs = visibleQs.filter(q => q.required);
-  const doneReq = requiredQs.filter(isAnswered).length, pct = requiredQs.length ? Math.round((doneReq / requiredQs.length) * 100) : 100, pendingCount = getQueue().length;
-
-  const qCards = visibleQs.map((q, idx) => {
-    const children = [el('div', { class: 'row between' }, [el('strong', {}, `${idx + 1}. ${q.prompt}`), el('span', { class: 'muted' }, q.required ? 'Required' : 'Optional')])];
-    if (q.type === 'single_choice') q.options.forEach(opt => children.push(el('button', { type: 'button', class: `option-btn ${answers[q.id] === opt ? 'selected' : ''}`, onclick: () => { answers[q.id] = opt; playTap(soundOn()); render(); } }, opt)));
-    else if (q.type === 'rating_5') children.push(el('div', { class: 'rating-row' }, q.options.map(opt => el('button', { type: 'button', class: `option-btn ${answers[q.id] === opt ? 'selected' : ''}`, onclick: () => { answers[q.id] = opt; playTap(soundOn()); render(); } }, opt))));
-    else if (q.type === 'multi_choice') {
-      const sel = Array.isArray(answers[q.id]) ? answers[q.id] : [];
-      q.options.forEach(opt => {
-        const active = sel.includes(opt);
-        children.push(el('button', { type: 'button', class: `option-btn ${active ? 'selected' : ''}`, onclick: () => { answers[q.id] = active ? sel.filter(x => x !== opt) : [...sel, opt]; playTap(soundOn()); render(); } }, `${active ? '☑ ' : '☐ '}${opt}`));
-      });
-    } else if (q.type === 'short_text') {
-      const ta = el('textarea', { maxlength: '300', placeholder: 'Write a brief response (max 300 characters)…', oninput: e => { answers[q.id] = e.target.value; } });
-      ta.value = answers[q.id] || ''; children.push(el('div', { style: 'margin-top:0.6rem;' }, ta));
-    }
-    return el('section', { class: 'card' }, children);
-  });
-
-  const makeSelect = (label, key, opts) => el('div', { style: 'flex:1; min-width:150px;' }, [
-    el('label', { class: 'muted' }, label),
-    el('select', { onchange: e => { demographics[key] = e.target.value; playTap(soundOn()); } }, opts.map(o => el('option', { value: o, selected: demographics[key] === o ? 'selected' : null }, o)))
-  ]);
-
-  const errorBanner = el('p', { style: 'color:#f43f5e; display:none;' });
-  const submitBtn = el('button', {
-    class: 'primary', style: 'width:100%; font-size:1.05rem;',
-    onclick: async () => {
-      const missing = getVisibleQuestions().find(q => q.required && !isAnswered(q));
-      if (missing) { playError(soundOn()); errorBanner.textContent = `Please answer: "${missing.prompt}"`; errorBanner.style.display = 'block'; return; }
-      submitBtn.disabled = true; submitBtn.textContent = 'Submitting…';
-      try {
-        const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
-        const res = await enqueueOrSend('/api/responses', { id: crypto.randomUUID(), form: activeSlug(), answers, demographics, metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime } });
-        playSuccess(soundOn());
-        stage = 'done'; submittedState = { offline: res.offline, countdown: isKiosk ? (exp.showLiveResults ? 8 : 4) : undefined, liveResults: null }; render();
-        if (!res.offline && exp.showLiveResults) {
-          fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(data => { if (stage === 'done' && submittedState) { submittedState.liveResults = data; render(); } }).catch(() => {});
-        }
-        if (isKiosk) {
-          const t = setInterval(() => {
-            if (!submittedState || stage !== 'done') return clearInterval(t);
-            submittedState.countdown -= 1;
-            if (submittedState.countdown <= 0) { clearInterval(t); resetSurvey(); } else render();
-          }, 1000);
-        }
-      } catch (err) {
-        playError(soundOn());
-        errorBanner.textContent = err.message; errorBanner.style.display = 'block';
-        submitBtn.disabled = false; submitBtn.textContent = 'Submit Survey';
-      }
-    }
-  }, 'Submit Survey');
-
-  root.replaceChildren(...[
-    el('div', { class: 'sticky-bar' }, [
-      el('div', { class: 'row between' }, [
-        el('span', { class: `badge ${navigator.onLine ? 'ok' : 'warn'}` }, navigator.onLine ? (pendingCount ? `Syncing ${pendingCount}…` : '● Online') : '● Offline Queue Active'),
-        el('div', { class: 'row', style: 'gap:0.45rem;' }, [
-          soundToggleBtn(),
-          isKiosk ? el('span', { class: 'badge' }, 'Kiosk Mode') : el('span', { class: 'muted' }, `${doneReq}/${requiredQs.length} required`)
-        ])
-      ]),
-      el('div', { class: 'progress-track' }, el('div', { class: 'progress-fill', style: `width:${pct}%` }))
-    ]),
-    el('div', { class: 'card' }, [
-      renderBrandHeader(),
-      el('div', { class: 'row between' }, [el('h1', {}, survey.title), survey.welcome?.enabled !== false ? el('button', { class: 'sm', onclick: () => { playTap(soundOn()); stage = 'welcome'; render(); } }, '← Welcome') : null]),
-      el('p', { class: 'muted' }, survey.subtitle)
-    ]),
-    ...qCards,
-    el('section', { class: 'card' }, [
-      el('h3', {}, 'Optional Demographics'),
-      el('div', { class: 'row', style: 'margin-top:0.5rem;' }, [
-        makeSelect('Age Group', 'ageGroup', ['Skipped', 'Under 18', '18–24', '25–34', '35–49', '50+']),
-        makeSelect('Gender', 'gender', ['Skipped', 'Female', 'Male', 'Non-binary', 'Prefer not to say']),
-        makeSelect('Background', 'occupation', ['Skipped', 'Student', 'Educator', 'Athlete', 'Professional', 'Other'])
-      ])
-    ]),
-    errorBanner, submitBtn,
-    isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.5rem;' }, el('a', { href: `/admin.html?form=${encodeURIComponent(activeSlug())}`, class: 'muted' }, 'Organizer Admin Dashboard'))
-  ].filter(Boolean));
+  renderSurveyScreen();
 }
 
-window.addEventListener('online', () => flushQueue().then(render));
-window.addEventListener('offline', render);
+window.addEventListener('online', () => { flushQueue(); if (stage === 'survey' && surveyDom) renderSurveyScreen(); });
+window.addEventListener('offline', () => { if (stage === 'survey' && surveyDom) renderSurveyScreen(); });
 flushQueue();
 loadSurvey();
