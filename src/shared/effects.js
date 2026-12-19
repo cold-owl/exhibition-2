@@ -251,22 +251,46 @@ function initCardSpotlightAndTilt() {
   );
 }
 
+function initMagneticButtons() {
+  document.addEventListener('pointermove', e => {
+    const btn = e.target.closest?.('button.primary, .btn.primary, .welcome-cta');
+    if (!btn || btn.disabled) return;
+    const r = btn.getBoundingClientRect();
+    const dx = (e.clientX - (r.left + r.width / 2)) * 0.14;
+    const dy = (e.clientY - (r.top + r.height / 2)) * 0.18;
+    btn.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+  }, { passive: true });
+
+  document.addEventListener('pointerout', e => {
+    const btn = e.target.closest?.('button.primary, .btn.primary, .welcome-cta');
+    if (btn && !btn.contains(e.relatedTarget)) {
+      btn.style.transform = '';
+    }
+  }, { passive: true });
+}
+
 export function initCoolEffects() {
   if (window.__exhibitionEffectsInit) return;
   window.__exhibitionEffectsInit = true;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
   import('./threeScene.js')
     .then(({ createThreeExhibitionScene }) => {
-      sceneCtrl = createThreeExhibitionScene();
+      sceneCtrl = createThreeExhibitionScene({ reducedMotion });
       if (!sceneCtrl) initAmbientParticles();
     })
-    .catch(() => initAmbientParticles());
+    .catch(err => {
+      console.warn('Three.js load failed:', err);
+      initAmbientParticles();
+    });
+
+  if (reducedMotion) return;
 
   initClickShockwave();
 
   if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) {
     initNeonCursor();
     initCardSpotlightAndTilt();
+    initMagneticButtons();
   }
 }

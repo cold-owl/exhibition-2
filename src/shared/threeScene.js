@@ -1,4 +1,3 @@
-// src/shared/threeScene.js
 import * as THREE from 'three';
 
 function readThemePalette() {
@@ -13,7 +12,7 @@ function readThemePalette() {
   };
 }
 
-export function createThreeExhibitionScene() {
+export function createThreeExhibitionScene({ reducedMotion = false } = {}) {
   const canvas = document.createElement('canvas');
   canvas.className = 'three-bg-canvas no-print';
   document.body.prepend(canvas);
@@ -27,40 +26,32 @@ export function createThreeExhibitionScene() {
       powerPreference: 'high-performance'
     });
   } catch (err) {
-    console.warn('Three.js WebGL unavailable, falling back to 2D:', err);
+    console.warn('Three.js WebGL unavailable:', err);
     canvas.remove();
     return null;
   }
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
-  camera.position.set(0, 0.6, 10);
+  camera.position.set(0, 0.4, 10.5);
 
+  const palette = readThemePalette();
   const uniforms = {
     uTime: { value: 0 },
     uPulse: { value: 0 },
     uProgress: { value: 0 },
     uCelebrate: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
-    uColor1: { value: new THREE.Color('#00f0ff') },
-    uColor2: { value: new THREE.Color('#6366f1') },
-    uColor3: { value: new THREE.Color('#ec4899') },
-    uAlphaScale: { value: 1.0 },
-    uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.75) }
+    uColor1: { value: palette.c1.clone() },
+    uColor2: { value: palette.c2.clone() },
+    uColor3: { value: palette.c3.clone() },
+    uAlphaScale: { value: palette.isLight ? 0.65 : 1.0 }
   };
-
-  const palette = readThemePalette();
-  uniforms.uColor1.value.copy(palette.c1);
-  uniforms.uColor2.value.copy(palette.c2);
-  uniforms.uColor3.value.copy(palette.c3);
-  uniforms.uAlphaScale.value = palette.isLight ? 0.65 : 1.0;
 
   const resize = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const pr = Math.min(window.devicePixelRatio || 1, 1.75);
-    uniforms.uPixelRatio.value = pr;
-    renderer.setPixelRatio(pr);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -70,33 +61,33 @@ export function createThreeExhibitionScene() {
 
   const isMobile = window.innerWidth < 640;
 
-  // 1. Full-Viewport 3D GLSL Undulating Wave Mesh (visible across entire screen)
-  const waveGeo = new THREE.PlaneGeometry(28, 16, isMobile ? 36 : 64, isMobile ? 22 : 38);
-  const waveMat = new THREE.ShaderMaterial({
+  // 1. Stripe-inspired Flowing 3D Silk & Shader Grid Plane
+  const silkGeo = new THREE.PlaneGeometry(28, 18, isMobile ? 36 : 64, isMobile ? 24 : 40);
+  const silkMat = new THREE.ShaderMaterial({
     uniforms,
-    wireframe: true,
     transparent: true,
     depthWrite: false,
+    side: THREE.DoubleSide,
     blending: palette.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
     vertexShader: `
       uniform float uTime;
       uniform float uPulse;
       uniform float uProgress;
       uniform vec2 uPointer;
+      varying vec2 vUv;
       varying float vElev;
-      varying float vEdge;
 
       void main() {
+        vUv = uv;
         vec3 p = position;
-        float wave1 = sin(p.x * 0.42 + uTime * 0.85) * cos(p.y * 0.52 + uTime * 0.65);
-        float wave2 = sin((p.x + p.y) * 0.32 - uTime * 0.55) * 0.6;
-        float dist = length(p.xy - uPointer * vec2(6.0, 3.5));
-        float ripple = sin(dist * 1.4 - (1.0 - uPulse) * 9.0) * uPulse * 1.35;
-        float hoverBump = exp(-dist * 0.28) * 1.1;
+        float w1 = sin(p.x * 0.36 + uTime * 0.75) * cos(p.y * 0.44 + uTime * 0.55);
+        float w2 = sin((p.x - p.y) * 0.28 - uTime * 0.5) * 0.7;
+        float dist = length(p.xy - uPointer * vec2(7.0, 4.0));
+        float ripple = sin(dist * 1.3 - (1.0 - uPulse) * 9.0) * uPulse * 1.4;
+        float hover = exp(-dist * 0.25) * 1.25;
 
-        p.z += (wave1 + wave2) * (0.95 + uProgress * 0.55) + ripple + hoverBump;
+        p.z += (w1 + w2) * (1.05 + uProgress * 0.45) + ripple + hover;
         vElev = p.z;
-        vEdge = smoothstep(14.0, 3.0, length(p.xy));
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
     `,
@@ -105,130 +96,93 @@ export function createThreeExhibitionScene() {
       uniform vec3 uColor2;
       uniform vec3 uColor3;
       uniform float uAlphaScale;
+      varying vec2 vUv;
       varying float vElev;
-      varying float vEdge;
 
       void main() {
-        float t = clamp((vElev + 1.5) / 3.0, 0.0, 1.0);
+        // Subtle glowing shader grid lines
+        vec2 grid = abs(fract(vUv * vec2(26.0, 16.0) - 0.5) - 0.5) / fwidth(vUv * vec2(26.0, 16.0));
+        float line = 1.0 - min(min(grid.x, grid.y), 1.0);
+
+        float t = clamp((vElev + 1.6) / 3.2, 0.0, 1.0);
         vec3 col = t < 0.5
           ? mix(uColor2, uColor1, t * 2.0)
           : mix(uColor1, uColor3, (t - 0.5) * 2.0);
-        float alpha = (0.14 + t * 0.22) * vEdge * uAlphaScale;
+
+        float radialFade = smoothstep(0.75, 0.15, length(vUv - 0.5));
+        float alpha = (0.08 + line * 0.26 + t * 0.1) * radialFade * uAlphaScale;
         gl_FragColor = vec4(col, alpha);
       }
     `
   });
-  const waveMesh = new THREE.Mesh(waveGeo, waveMat);
-  waveMesh.rotation.x = -Math.PI * 0.34;
-  waveMesh.position.set(0, -1.8, -2.5);
-  scene.add(waveMesh);
+  const silkMesh = new THREE.Mesh(silkGeo, silkMat);
+  silkMesh.rotation.x = -Math.PI * 0.28;
+  silkMesh.position.set(0, -1.2, -3.2);
+  scene.add(silkMesh);
 
-  // 2. Large Glowing Bokeh Particles spread across full screen width
-  const count = isMobile ? 550 : 1200;
-  const positions = new Float32Array(count * 3);
-  const seeds = new Float32Array(count * 3);
+  // 2. Vanta.NET-style 3D Particle Constellation + Dynamic Lines
+  const nodeCount = isMobile ? 48 : 88;
+  const maxDist = isMobile ? 3.4 : 3.8;
+  const nodes = Array.from({ length: nodeCount }, () => ({
+    pos: new THREE.Vector3((Math.random() - 0.5) * 18, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 5),
+    vel: new THREE.Vector3((Math.random() - 0.5) * 0.018, (Math.random() - 0.5) * 0.015, (Math.random() - 0.5) * 0.01)
+  }));
 
-  for (let i = 0; i < count; i++) {
-    const i3 = i * 3;
-    positions[i3] = (Math.random() - 0.5) * 20;
-    positions[i3 + 1] = (Math.random() - 0.5) * 12;
-    positions[i3 + 2] = (Math.random() - 0.5) * 8;
+  const nodePosArr = new Float32Array(nodeCount * 3);
+  const nodeGeo = new THREE.BufferGeometry();
+  nodeGeo.setAttribute('position', new THREE.BufferAttribute(nodePosArr, 3));
 
-    seeds[i3] = Math.random();
-    seeds[i3 + 1] = Math.random();
-    seeds[i3 + 2] = 0.5 + Math.random() * 1.5;
-  }
-
-  const particleGeo = new THREE.BufferGeometry();
-  particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  particleGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
-
-  const particleMat = new THREE.ShaderMaterial({
-    uniforms,
+  const nodeMat = new THREE.PointsMaterial({
+    color: palette.c1,
+    size: isMobile ? 0.24 : 0.28,
     transparent: true,
-    depthWrite: false,
+    opacity: palette.isLight ? 0.75 : 0.9,
     blending: palette.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
-    vertexShader: `
-      attribute vec3 aSeed;
-      uniform float uTime;
-      uniform float uPulse;
-      uniform float uProgress;
-      uniform float uCelebrate;
-      uniform vec2 uPointer;
-      uniform float uPixelRatio;
-      varying float vMix;
-      varying float vAlpha;
-
-      void main() {
-        vec3 p = position;
-        float t = uTime * (0.35 + aSeed.z * 0.16);
-
-        p.x += sin(t + p.y * 0.55 + aSeed.x * 6.28) * 0.65;
-        p.y += cos(t * 0.85 + p.x * 0.45 + aSeed.y * 6.28) * 0.55;
-        p.z += sin(t * 0.65 + p.x * 0.3) * 0.45;
-
-        float dist = length(p.xy);
-        float wave = sin(dist * 1.5 - (1.0 - uPulse) * 8.0) * uPulse;
-        p += normalize(p + 0.001) * (wave * 0.85 + uCelebrate * 1.8);
-        p.xy += uPointer * (0.85 * aSeed.x);
-
-        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mvPosition;
-        gl_PointSize = (62.0 + aSeed.z * 68.0 + uPulse * 48.0 + uCelebrate * 55.0) * uPixelRatio / max(1.0, -mvPosition.z);
-
-        vMix = clamp(0.5 + 0.5 * sin(aSeed.x * 6.28 + uTime * 0.5 + p.x * 0.25), 0.0, 1.0);
-        vAlpha = smoothstep(18.0, 3.0, -mvPosition.z) * (0.55 + 0.45 * aSeed.y);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uColor1;
-      uniform vec3 uColor2;
-      uniform vec3 uColor3;
-      uniform float uAlphaScale;
-      varying float vMix;
-      varying float vAlpha;
-
-      void main() {
-        float d = length(gl_PointCoord - vec2(0.5));
-        if (d > 0.5) discard;
-        float core = smoothstep(0.5, 0.05, d);
-        float glow = pow(core, 1.8);
-        vec3 col = vMix < 0.5
-          ? mix(uColor1, uColor2, vMix * 2.0)
-          : mix(uColor2, uColor3, (vMix - 0.5) * 2.0);
-        gl_FragColor = vec4(col, glow * vAlpha * 0.85 * uAlphaScale);
-      }
-    `
+    depthWrite: false
   });
+  const nodePoints = new THREE.Points(nodeGeo, nodeMat);
+  scene.add(nodePoints);
 
-  const points = new THREE.Points(particleGeo, particleMat);
-  scene.add(points);
+  const maxSegments = nodeCount * nodeCount;
+  const linePosArr = new Float32Array(maxSegments * 6);
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(linePosArr, 3));
+  lineGeo.setDrawRange(0, 0);
 
-  // 3. Wide Orbital Rings visible outside the card edges
-  const ringGroup = new THREE.Group();
-  scene.add(ringGroup);
+  const lineMat = new THREE.LineBasicMaterial({
+    color: palette.c2,
+    transparent: true,
+    opacity: palette.isLight ? 0.35 : 0.42,
+    blending: palette.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  const lineMesh = new THREE.LineSegments(lineGeo, lineMat);
+  scene.add(lineMesh);
 
-  const ringMat1 = new THREE.MeshBasicMaterial({
+  // 3. Floating Wireframe Polyhedron & Orbital Ring
+  const orbGroup = new THREE.Group();
+  scene.add(orbGroup);
+
+  const icoMat = new THREE.MeshBasicMaterial({
+    color: palette.c3,
+    wireframe: true,
+    transparent: true,
+    opacity: palette.isLight ? 0.26 : 0.3
+  });
+  const ico = new THREE.Mesh(new THREE.IcosahedronGeometry(2.8, 1), icoMat);
+  orbGroup.add(ico);
+
+  const torusMat = new THREE.MeshBasicMaterial({
     color: palette.c1,
     transparent: true,
-    opacity: palette.isLight ? 0.28 : 0.34
+    opacity: palette.isLight ? 0.3 : 0.38
   });
-  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.025, 12, 128), ringMat1);
-  ring1.rotation.x = Math.PI * 0.38;
-  ringGroup.add(ring1);
-
-  const ringMat2 = new THREE.MeshBasicMaterial({
-    color: palette.c3,
-    transparent: true,
-    opacity: palette.isLight ? 0.24 : 0.28
-  });
-  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(5.9, 0.02, 12, 128), ringMat2);
-  ring2.rotation.y = Math.PI * 0.34;
-  ringGroup.add(ring2);
+  const torus = new THREE.Mesh(new THREE.TorusGeometry(4.6, 0.025, 12, 120), torusMat);
+  torus.rotation.x = Math.PI * 0.36;
+  orbGroup.add(torus);
 
   let targetX = 0, targetY = 0, curX = 0, curY = 0;
-  let pulse = 0, celebrate = 0, targetProgress = 0, curProgress = 0;
-  let spinBoost = 0;
+  let pulse = 0, celebrate = 0, targetProgress = 0, curProgress = 0, spinBoost = 0;
 
   window.addEventListener('pointermove', e => {
     targetX = (e.clientX / window.innerWidth - 0.5) * 2;
@@ -241,26 +195,33 @@ export function createThreeExhibitionScene() {
     uniforms.uColor2.value.copy(next.c2);
     uniforms.uColor3.value.copy(next.c3);
     uniforms.uAlphaScale.value = next.isLight ? 0.65 : 1.0;
+
     const blend = next.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
-    particleMat.blending = blend;
-    waveMat.blending = blend;
-    particleMat.needsUpdate = true;
-    waveMat.needsUpdate = true;
-    ringMat1.color.copy(next.c1);
-    ringMat2.color.copy(next.c3);
+    silkMat.blending = blend;
+    nodeMat.blending = blend;
+    lineMat.blending = blend;
+    silkMat.needsUpdate = true;
+
+    nodeMat.color.copy(next.c1);
+    nodeMat.opacity = next.isLight ? 0.75 : 0.9;
+    lineMat.color.copy(next.c2);
+    lineMat.opacity = next.isLight ? 0.35 : 0.42;
+    icoMat.color.copy(next.c3);
+    torusMat.color.copy(next.c1);
   };
 
   let rafId = null;
   let last = performance.now();
+  const speedScale = reducedMotion ? 0.25 : 1.0;
 
   const tick = now => {
     if (document.hidden) { rafId = null; return; }
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const dt = Math.min(0.05, (now - last) / 1000) * speedScale;
     last = now;
 
     uniforms.uTime.value += dt;
-    curX += (targetX - curX) * 0.07;
-    curY += (targetY - curY) * 0.07;
+    curX += (targetX - curX) * 0.08;
+    curY += (targetY - curY) * 0.08;
     uniforms.uPointer.value.set(curX, curY);
 
     pulse *= Math.pow(0.06, dt);
@@ -272,17 +233,62 @@ export function createThreeExhibitionScene() {
     uniforms.uCelebrate.value = celebrate;
     uniforms.uProgress.value = curProgress;
 
-    const baseSpin = dt * (0.16 + curProgress * 0.2 + spinBoost);
-    points.rotation.y += baseSpin * 0.3;
-    ringGroup.rotation.y += baseSpin * 0.95;
-    ringGroup.rotation.x = curY * 0.24 + Math.sin(uniforms.uTime.value * 0.4) * 0.1;
-    ringGroup.scale.setScalar(1 + pulse * 0.12 + celebrate * 0.2);
-    ring1.rotation.z += dt * (0.25 + spinBoost);
-    ring2.rotation.x -= dt * (0.2 + spinBoost);
+    // Update constellation nodes & lines
+    const ptrWorldX = curX * 7.5;
+    const ptrWorldY = curY * 4.5;
+    const velBoost = 1 + pulse * 1.8 + celebrate * 2.5;
 
-    camera.position.x = curX * 0.55;
-    camera.position.y = 0.6 + curY * 0.4;
-    camera.position.z = 10 - curProgress * 1.1 - celebrate * 0.7;
+    for (let i = 0; i < nodeCount; i++) {
+      const n = nodes[i];
+      n.pos.addScaledVector(n.vel, speedScale * velBoost);
+      if (n.pos.x > 9.5 || n.pos.x < -9.5) n.vel.x *= -1;
+      if (n.pos.y > 5.8 || n.pos.y < -5.8) n.vel.y *= -1;
+      if (n.pos.z > 2.8 || n.pos.z < -2.8) n.vel.z *= -1;
+
+      nodePosArr[i * 3] = n.pos.x;
+      nodePosArr[i * 3 + 1] = n.pos.y;
+      nodePosArr[i * 3 + 2] = n.pos.z;
+    }
+    nodeGeo.attributes.position.needsUpdate = true;
+
+    let ptrIdx = 0;
+    for (let i = 0; i < nodeCount; i++) {
+      const a = nodes[i].pos;
+      // Connect nodes to mouse pointer if close
+      const dxP = a.x - ptrWorldX;
+      const dyP = a.y - ptrWorldY;
+      if (dxP * dxP + dyP * dyP < maxDist * maxDist * 1.2) {
+        linePosArr[ptrIdx++] = a.x;
+        linePosArr[ptrIdx++] = a.y;
+        linePosArr[ptrIdx++] = a.z;
+        linePosArr[ptrIdx++] = ptrWorldX;
+        linePosArr[ptrIdx++] = ptrWorldY;
+        linePosArr[ptrIdx++] = 0.5;
+      }
+      for (let j = i + 1; j < nodeCount; j++) {
+        const b = nodes[j].pos;
+        if (a.distanceToSquared(b) < maxDist * maxDist) {
+          linePosArr[ptrIdx++] = a.x;
+          linePosArr[ptrIdx++] = a.y;
+          linePosArr[ptrIdx++] = a.z;
+          linePosArr[ptrIdx++] = b.x;
+          linePosArr[ptrIdx++] = b.y;
+          linePosArr[ptrIdx++] = b.z;
+        }
+      }
+    }
+    lineGeo.setDrawRange(0, ptrIdx / 3);
+    lineGeo.attributes.position.needsUpdate = true;
+
+    const baseSpin = dt * (0.18 + curProgress * 0.22 + spinBoost);
+    orbGroup.rotation.y += baseSpin;
+    orbGroup.rotation.x = curY * 0.28 + Math.sin(uniforms.uTime.value * 0.4) * 0.12;
+    orbGroup.scale.setScalar(1 + pulse * 0.14 + celebrate * 0.22);
+    torus.rotation.z += dt * (0.28 + spinBoost);
+
+    camera.position.x = curX * 0.6;
+    camera.position.y = 0.4 + curY * 0.4;
+    camera.position.z = 10.5 - curProgress * 1.0 - celebrate * 0.7;
     camera.lookAt(0, 0, 0);
 
     renderer.render(scene, camera);
@@ -302,7 +308,7 @@ export function createThreeExhibitionScene() {
     syncTheme,
     pulse(strength = 0.85) {
       pulse = Math.min(1.5, Math.max(pulse, strength));
-      spinBoost = Math.min(2.4, spinBoost + strength * 0.95);
+      spinBoost = Math.min(2.5, spinBoost + strength);
     },
     setProgress(p) {
       targetProgress = Math.max(0, Math.min(1, Number(p) || 0));
