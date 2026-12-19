@@ -3,6 +3,7 @@ import { el, applyTheme, formUrl } from '../shared/dom.js';
 import { renderAuth, renderFirstFormPrompt } from './auth.js';
 import { renderAnalytics, renderOverseeAll, renderEditAdminModal } from './analytics.js';
 import { renderWelcomeEditor, renderExperienceEditor, renderBuilder, renderTools, renderAccountTab } from './editors.js';
+import { initCoolEffects } from '../shared/effects.js';
 
 const root = document.getElementById('admin-app');
 const urlForm = new URLSearchParams(location.search).get('form') || new URLSearchParams(location.search).get('org') || '';
@@ -11,6 +12,25 @@ let authed = false, authMode = 'login', tab = 'analytics';
 let stats = null, superOverview = null, activeFormSlug = urlForm;
 let draftSurvey = null, draftWelcome = null, draftExp = null, draftDefaultPage = null;
 let versionFilter = '', paused = false, qrModalMode = null, qrTargetForm = null, showNewFormModal = false, editingAdmin = null, statusMsg = '';
+
+function clearSessionState() {
+  authed = false;
+  stats = null;
+  superOverview = null;
+  draftSurvey = null;
+  draftWelcome = null;
+  draftExp = null;
+  draftDefaultPage = null;
+  versionFilter = '';
+  activeFormSlug = urlForm;
+  tab = 'analytics';
+  statusMsg = '';
+  qrModalMode = null;
+  qrTargetForm = null;
+  showNewFormModal = false;
+  editingAdmin = null;
+  applyTheme({ themePreset: 'cyber' });
+}
 
 const formQuery = (extra = '') => {
   const p = new URLSearchParams();
@@ -23,14 +43,14 @@ const formQuery = (extra = '') => {
 async function fetchStats() {
   try {
     const res = await fetch(`/api/admin/stats${formQuery(versionFilter ? `version=${encodeURIComponent(versionFilter)}` : '')}`);
-    if (res.status === 401) { authed = false; render(); return; }
+    if (res.status === 401) { clearSessionState(); render(); return; }
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));
       root.replaceChildren(el('div', { class: 'card', style: 'max-width:520px; margin:3rem auto;' }, [
         el('h2', {}, 'Notice'), el('p', { class: 'muted' }, d.error || `HTTP ${res.status}`),
         el('div', { class: 'row', style: 'margin-top:1rem;' }, [
           el('button', { class: 'primary', onclick: fetchStats }, 'Retry'),
-          el('button', { onclick: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); } }, 'Back to Login')
+          el('button', { onclick: ctx.logout }, 'Back to Login')
         ])
       ]));
       return;
@@ -117,8 +137,8 @@ const ctx = {
   setAuthMode: m => { authMode = m; render(); },
   setDefaultPage: dp => { draftDefaultPage = dp ? structuredClone(dp) : null; },
   notify: msg => { statusMsg = msg; render(); },
-  onAuthSuccess: async () => { draftSurvey = null; draftWelcome = null; draftExp = null; draftDefaultPage = null; await fetchStats(); },
-  logout: async () => { await fetch('/api/admin/logout', { method: 'POST' }); authed = false; render(); },
+  onAuthSuccess: async () => { draftSurvey = null; draftWelcome = null; draftExp = null; draftDefaultPage = null; superOverview = null; tab = 'analytics'; await fetchStats(); },
+  logout: async () => { await fetch('/api/admin/logout', { method: 'POST' }).catch(() => {}); clearSessionState(); render(); },
   switchForm: async (slug, msg = '') => { activeFormSlug = slug; versionFilter = ''; draftSurvey = null; draftWelcome = null; draftExp = null; if (msg) statusMsg = msg; await fetchStats(); },
   inspectForm: async slug => { tab = 'analytics'; await ctx.switchForm(slug); },
   afterFormDeleted: async slug => { if (activeFormSlug === slug) activeFormSlug = ''; draftSurvey = null; draftWelcome = null; draftExp = null; draftDefaultPage = null; if (tab === 'builder') tab = 'analytics'; await Promise.all([fetchStats(), ...(tab === 'oversee' ? [fetchSuperOverview()] : [])]); },
@@ -147,7 +167,7 @@ const ctx = {
       { id: 'q_support', order: 4, active: true, type: 'single_choice', required: true, prompt: 'Who do you most enjoy cheering for?', options: ['My Country', 'My State/Region', 'Favorite Players', 'Family/Friends Support It'], condition: null },
       { id: 'q_inspire', order: 5, active: true, type: 'single_choice', required: true, prompt: 'Has a sporting event ever inspired you to get active?', options: ['Yes', 'No', 'Sometimes'], condition: null }
     ] };
-    ctx.notify('Default questions loaded — click "Publish Survey" to make them live.');
+    ctx.notify('Default questions loaded — click "Update Live" or "Publish New Version" to apply.');
   }
 };
 
@@ -204,5 +224,5 @@ setInterval(() => {
     else if (tab === 'oversee') fetchSuperOverview();
   }
 }, 4000);
-
+initCoolEffects();
 fetchStats();

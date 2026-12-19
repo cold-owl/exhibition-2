@@ -536,3 +536,99 @@ body.presentation .container.wide { max-width: 1400px; }
   .modal-backdrop { position: static; background: #ffffff; backdrop-filter: none; }
   .card { border: 1px solid #cccccc; background: #ffffff; color: #000000; box-shadow: none; }
 }
+
+/* === Cool Exhibition Animations (GPU-safe) === */
+
+@keyframes cardEnter {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.anim-in {
+  animation: cardEnter 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--i, 0) * 55ms);
+}
+
+/* Shimmer sweep on Primary CTA buttons */
+button.primary, .btn.primary {
+  position: relative;
+  overflow: hidden;
+}
+
+button.primary::after, .btn.primary::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -60%;
+  width: 45%;
+  height: 200%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: rotate(25deg);
+  animation: ctaShimmer 4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes ctaShimmer {
+  0%, 60% { left: -60%; }
+  100% { left: 135%; }
+}
+
+/* Animated neon border aura on Welcome Hero */
+.welcome-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: linear-gradient(120deg, var(--cyan), var(--indigo), var(--pink), var(--cyan));
+  background-size: 250% 250%;
+  animation: borderFlow 6s linear infinite;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+@keyframes borderFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 250% 50%; }
+}
+
+/* Snappy option selection pop */
+@keyframes optionPop {
+  0% { transform: scale(0.98); }
+  55% { transform: scale(1.015); }
+  100% { transform: scale(1); }
+}
+
+.option-btn.selected {
+  animation: optionPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Subtle sheen on progress & chart bars */
+.progress-fill, .bar-fill {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-fill::after, .bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  transform: translateX(-100%);
+  animation: barSheen 2.8s ease-in-out infinite;
+}
+
+@keyframes barSheen {
+  0%, 50% { transform: translateX(-100%); }
+  100% { transform: translateX(120%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-in, .option-btn.selected,
+  button.primary::after, .btn.primary::after,
+  .welcome-hero::before, .progress-fill::after, .bar-fill::after {
+    animation: none !important;
+  }
+}

@@ -17,7 +17,7 @@ export const DEFAULT_WELCOME = {
 };
 
 export const DEFAULT_EXPERIENCE = {
-  themePreset: 'cyber', brandName: '', logoUrl: '', showLiveResults: true, soundEnabled: true,
+  themePreset: 'cyber', brandName: '', logoUrl: '', showLiveResults: true, soundEnabled: true, limitOnePerDevice: false,
   thankYouTitle: 'Thank You!', thankYouMessage: 'Your response has been recorded for the exhibition.', boothBadge: ''
 };
 

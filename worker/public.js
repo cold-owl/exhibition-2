@@ -59,8 +59,15 @@ export async function handlePostStart(request, env) {
   if (!body || !VALID_DEVICES.has(body.deviceType)) return json({ error: 'Invalid deviceType' }, 400);
   const form = await resolvePublicForm(body.form || body.org, env);
   const id = typeof body.id === 'string' && body.id.length <= 64 ? body.id : crypto.randomUUID();
-  await env.DB.prepare('INSERT OR IGNORE INTO starts (id, org_id, device_type, started_at) VALUES (?, ?, ?, ?)')
-    .bind(id, form.id, body.deviceType, new Date().toISOString()).run();
+
+  let ver = Number(body.surveyVersion);
+  if (!Number.isInteger(ver) || ver <= 0) {
+    const s = await env.DB.prepare('SELECT version FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 1').bind(form.id).first();
+    ver = s?.version || 0;
+  }
+
+  await env.DB.prepare('INSERT OR IGNORE INTO starts (id, org_id, survey_version, device_type, started_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, form.id, ver, body.deviceType, new Date().toISOString()).run();
   return json({ ok: true }, 201);
 }
 

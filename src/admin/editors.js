@@ -96,10 +96,11 @@ export function renderExperienceEditor(ctx) {
       field('Logo Image URL (https://...)', draftExp.logoUrl, v => { draftExp.logoUrl = v; }, 'https://example.com/logo.png'),
       el('hr', { style: 'border:0; border-top:1px solid var(--border); margin:1.1rem 0;' }),
       el('div', { class: 'row between' }, [
-        el('h3', { style: 'margin:0;' }, 'Audio & After-Submit'),
+        el('h3', { style: 'margin:0;' }, 'Audio, Rules & After-Submit'),
         el('div', { class: 'row' }, [
           el('button', { type: 'button', class: `sm ${draftExp.soundEnabled !== false ? 'primary' : ''}`, onclick: () => { draftExp.soundEnabled = draftExp.soundEnabled === false; ctx.render(); } }, draftExp.soundEnabled !== false ? '🔊 Sound FX: ON' : '🔇 Sound FX: OFF'),
-          el('button', { type: 'button', class: `sm ${draftExp.showLiveResults ? 'primary' : ''}`, onclick: () => { draftExp.showLiveResults = !draftExp.showLiveResults; ctx.render(); } }, draftExp.showLiveResults ? 'Live Results: ON' : 'Live Results: OFF')
+          el('button', { type: 'button', class: `sm ${draftExp.showLiveResults ? 'primary' : ''}`, onclick: () => { draftExp.showLiveResults = !draftExp.showLiveResults; ctx.render(); } }, draftExp.showLiveResults ? 'Live Results: ON' : 'Live Results: OFF'),
+          el('button', { type: 'button', class: `sm ${draftExp.limitOnePerDevice ? 'primary' : ''}`, onclick: () => { draftExp.limitOnePerDevice = !draftExp.limitOnePerDevice; ctx.render(); } }, draftExp.limitOnePerDevice ? '1 Vote/Device: ON' : '1 Vote/Device: OFF')
         ])
       ]),
       field('Thank-You Headline', draftExp.thankYouTitle, v => { draftExp.thankYouTitle = v; }),
@@ -111,7 +112,7 @@ export function renderExperienceEditor(ctx) {
           const res = await fetch(`/api/admin/experience${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftExp) });
           const d = await res.json().catch(() => ({}));
           if (!res.ok) return ctx.notify(`Error: ${d.error}`);
-          await ctx.reload('Theme, sound & branding saved live!', { exp: d.experience });
+          await ctx.reload('Theme, sound & rules saved live!', { exp: d.experience });
         }
       }, 'Save Theme & Experience')
     ]),
@@ -126,6 +127,14 @@ export function renderBuilder(ctx) {
   const titleIn = el('input', { type: 'text', value: draftSurvey.title, oninput: e => { draftSurvey.title = e.target.value; updatePreview(); } });
   const subIn = el('input', { type: 'text', value: draftSurvey.subtitle, oninput: e => { draftSurvey.subtitle = e.target.value; updatePreview(); } });
 
+  const sanitizeDraftConditions = () => {
+    const validParents = new Set();
+    for (const q of draftSurvey.questions) {
+      if (q.condition && !validParents.has(q.condition.questionId)) q.condition = null;
+      if (q.active !== false && q.type !== 'short_text') validParents.add(q.id);
+    }
+  };
+
   const qEditors = draftSurvey.questions.map((q, idx) => {
     const promptIn = el('input', { type: 'text', value: q.prompt, placeholder: 'Enter question prompt…', oninput: e => { q.prompt = e.target.value; updatePreview(); } });
     const typeSel = el('select', {
@@ -133,6 +142,7 @@ export function renderBuilder(ctx) {
         q.type = e.target.value;
         if (q.type === 'rating_5') q.options = ['1', '2', '3', '4', '5'];
         else if (q.type !== 'short_text' && (!q.options || q.options.length < 2)) q.options = ['Option 1', 'Option 2'];
+        sanitizeDraftConditions();
         ctx.render();
       }
     }, [['single_choice', 'Single Choice'], ['multi_choice', 'Multiple Choice'], ['rating_5', 'Rating (1–5)'], ['short_text', 'Short Text']].map(([v, l]) => el('option', { value: v, selected: q.type === v ? 'selected' : null }, l)));
@@ -150,7 +160,7 @@ export function renderBuilder(ctx) {
         ])
       : el('p', { class: 'muted', style: 'margin-top:0.5rem;' }, q.type === 'rating_5' ? 'Options fixed: 1 to 5' : 'Visitors enter up to 300 characters.');
 
-    const earlier = draftSurvey.questions.slice(0, idx).filter(pq => pq.active && pq.type !== 'short_text' && pq.options?.length);
+    const earlier = draftSurvey.questions.slice(0, idx).filter(pq => pq.active !== false && pq.type !== 'short_text' && pq.options?.length);
     const cond = q.condition, parentQ = cond ? earlier.find(pq => pq.id === cond.questionId) : null;
     const condBlock = earlier.length ? el('div', { style: 'margin-top:0.75rem; padding-top:0.65rem; border-top:1px solid var(--border);' }, [
       el('div', { class: 'row between' }, [
@@ -173,9 +183,9 @@ export function renderBuilder(ctx) {
       el('div', { class: 'row between', style: 'margin-bottom:0.5rem;' }, [
         el('strong', {}, `Question ${idx + 1} ${q.active ? '' : '(Archived)'}`),
         el('div', { class: 'row' }, [
-          el('button', { class: 'sm', disabled: idx === 0 ? 'disabled' : null, onclick: () => { [draftSurvey.questions[idx - 1], draftSurvey.questions[idx]] = [q, draftSurvey.questions[idx - 1]]; ctx.render(); } }, '↑'),
-          el('button', { class: 'sm', disabled: idx === draftSurvey.questions.length - 1 ? 'disabled' : null, onclick: () => { [draftSurvey.questions[idx + 1], draftSurvey.questions[idx]] = [q, draftSurvey.questions[idx + 1]]; ctx.render(); } }, '↓'),
-          el('button', { class: 'sm', onclick: () => { q.active = !q.active; ctx.render(); } }, q.active ? 'Archive' : 'Restore')
+          el('button', { class: 'sm', disabled: idx === 0 ? 'disabled' : null, onclick: () => { [draftSurvey.questions[idx - 1], draftSurvey.questions[idx]] = [q, draftSurvey.questions[idx - 1]]; sanitizeDraftConditions(); ctx.render(); } }, '↑'),
+          el('button', { class: 'sm', disabled: idx === draftSurvey.questions.length - 1 ? 'disabled' : null, onclick: () => { [draftSurvey.questions[idx + 1], draftSurvey.questions[idx]] = [q, draftSurvey.questions[idx + 1]]; sanitizeDraftConditions(); ctx.render(); } }, '↓'),
+          el('button', { class: 'sm', onclick: () => { q.active = !q.active; sanitizeDraftConditions(); ctx.render(); } }, q.active ? 'Archive' : 'Restore')
         ])
       ]),
       promptIn,
@@ -232,12 +242,21 @@ export function renderBuilder(ctx) {
         el('button', {
           class: 'primary',
           onclick: async () => {
-            const res = await fetch(`/api/admin/survey${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftSurvey) });
+            const res = await fetch(`/api/admin/survey${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...draftSurvey, inPlace: true }) });
             const d = await res.json().catch(() => ({}));
             if (!res.ok) return ctx.notify(`Error: ${d.error}`);
-            await ctx.reload(`Published Survey v${d.version}!`, { resetSurveyDraft: true });
+            await ctx.reload(`Updated v${d.version} in-place (stats kept)!`, { resetSurveyDraft: true });
           }
-        }, 'Publish Survey'),
+        }, 'Update Live (Keep Stats)'),
+        el('button', {
+          onclick: async () => {
+            if (!confirm('Publish as a brand new version? (Starts a fresh chart view for the new version)')) return;
+            const res = await fetch(`/api/admin/survey${formQuery()}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...draftSurvey, inPlace: false }) });
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) return ctx.notify(`Error: ${d.error}`);
+            await ctx.reload(`Published New Version v${d.version}!`, { resetSurveyDraft: true });
+          }
+        }, 'Publish New Version'),
         el('button', { class: 'danger sm', onclick: ctx.resetBuilderToDefault }, 'Reset to Default')
       ])
     ]),

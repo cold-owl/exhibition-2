@@ -108,6 +108,7 @@ export async function handleUpdateExperience(request, form, session, env) {
     logoUrl: sanitizeUrl(body.logoUrl),
     showLiveResults: body.showLiveResults !== false,
     soundEnabled: body.soundEnabled !== false,
+    limitOnePerDevice: Boolean(body.limitOnePerDevice),
     thankYouTitle: (typeof body.thankYouTitle === 'string' && body.thankYouTitle.trim()) ? body.thankYouTitle.trim().slice(0, 80) : 'Thank You!',
     thankYouMessage: (typeof body.thankYouMessage === 'string' && body.thankYouMessage.trim()) ? body.thankYouMessage.trim().slice(0, 300) : 'Your response has been recorded.',
     boothBadge: typeof body.boothBadge === 'string' ? body.boothBadge.trim().slice(0, 100) : ''
@@ -141,10 +142,20 @@ export async function handleUpdateSurvey(request, form, session, env) {
       const val = typeof q.condition.value === 'string' ? q.condition.value.trim().slice(0, 80) : '';
       if (val) condition = { questionId: q.condition.questionId, operator: q.condition.operator === 'not_equals' ? 'not_equals' : 'equals', value: val };
     }
-    seenIds.add(id);
+    if (q.active !== false && type !== 'short_text') seenIds.add(id);
     return { id, order: idx + 1, active: q.active !== false, type, required: q.required !== false, prompt, options, condition };
   });
   if (!sanitized.some(q => q.active)) return json({ error: 'At least one question must remain active' }, 400);
+
+  if (body.inPlace) {
+    const latest = await env.DB.prepare('SELECT version FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 1').bind(form.id).first();
+    if (latest) {
+      await env.DB.prepare('UPDATE surveys SET title = ?, subtitle = ?, questions_json = ?, updated_at = ? WHERE org_id = ? AND version = ?')
+        .bind(title, subtitle, JSON.stringify(sanitized), new Date().toISOString(), form.id, latest.version).run();
+      await logActivity(env.DB, session, form, 'Updated Questions In-Place', `v${latest.version}`);
+      return json({ ok: true, version: latest.version, inPlace: true, title, subtitle, questions: sanitized });
+    }
+  }
 
   const row = await env.DB.prepare('INSERT INTO surveys (org_id, title, subtitle, questions_json, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING version')
     .bind(form.id, title, subtitle, JSON.stringify(sanitized), new Date().toISOString()).first();
@@ -174,7 +185,9 @@ export async function handleGetStats(url, session, env) {
     filterVersion
       ? env.DB.prepare('SELECT metric_key, option_key, count FROM aggregates WHERE org_id = ? AND survey_version = ?').bind(form.id, filterVersion)
       : env.DB.prepare('SELECT metric_key, option_key, SUM(count) AS count FROM aggregates WHERE org_id = ? GROUP BY metric_key, option_key').bind(form.id),
-    env.DB.prepare('SELECT COUNT(*) AS totalStarts FROM starts WHERE org_id = ?').bind(form.id),
+    filterVersion
+      ? env.DB.prepare('SELECT COUNT(*) AS totalStarts FROM starts WHERE org_id = ? AND survey_version = ?').bind(form.id, filterVersion)
+      : env.DB.prepare('SELECT COUNT(*) AS totalStarts FROM starts WHERE org_id = ?').bind(form.id),
     env.DB.prepare('SELECT version, title, updated_at FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 20').bind(form.id),
     filterVersion
       ? env.DB.prepare('SELECT answers_json, submitted_at FROM responses WHERE org_id = ? AND survey_version = ? ORDER BY submitted_at DESC LIMIT 20').bind(form.id, filterVersion)
@@ -237,7 +250,8 @@ export async function handleSimulate(request, form, session, env) {
 
   for (let i = 0; i < count; i++) {
     const deviceType = pick(['Mobile', 'Mobile', 'Mobile', 'Tablet', 'Desktop']);
-    await env.DB.prepare('INSERT INTO starts (id, org_id, device_type, started_at) VALUES (?, ?, ?, ?)').bind(crypto.randomUUID(), form.id, deviceType, new Date().toISOString()).run();
+    await env.DB.prepare('INSERT INTO starts (id, org_id, survey_version, device_type, started_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(crypto.randomUUID(), form.id, survey.version, deviceType, new Date().toISOString()).run();
     const answers = {}, visibleMap = new Map();
     for (const q of activeQs) {
       const visible = isQuestionVisible(q, visibleMap, answers);

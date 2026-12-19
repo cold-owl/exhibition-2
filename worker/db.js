@@ -84,6 +84,13 @@ export async function ensureSchema(db) {
           await db.prepare(`ALTER TABLE ${t} ADD COLUMN org_id TEXT NOT NULL DEFAULT 'default'`).run();
         }
       }
+      if ((await hasCol(db, 'starts', 'survey_version')) === false) {
+        await db.prepare(`ALTER TABLE starts ADD COLUMN survey_version INTEGER NOT NULL DEFAULT 0`).run();
+        await db.prepare(`UPDATE starts SET survey_version = COALESCE((SELECT MAX(version) FROM surveys WHERE org_id = starts.org_id), 0) WHERE survey_version = 0`).run();
+      }
+      if ((await hasCol(db, 'responses', 'device_id')) === false) {
+        await db.prepare(`ALTER TABLE responses ADD COLUMN device_id TEXT`).run();
+      }
 
       if ((await hasCol(db, 'aggregates', 'org_id')) === false) {
         await db.prepare(`DROP TABLE IF EXISTS aggregates_v2`).run();
@@ -180,7 +187,7 @@ function incAggStmt(env, formId, version, metric, option, delta = 1) {
 }
 
 export async function saveValidatedResponse(env, formId, payload) {
-  const { id, answers, demographics = {}, metadata } = payload;
+  const { id, answers, demographics = {}, metadata, deviceId, isKiosk } = payload;
   const submissionId = typeof id === 'string' && id.length >= 8 && id.length <= 64 ? id : crypto.randomUUID();
   if (await env.DB.prepare('SELECT 1 FROM responses WHERE id = ?').bind(submissionId).first()) return { duplicate: true, id: submissionId };
 
@@ -193,6 +200,17 @@ export async function saveValidatedResponse(env, formId, payload) {
     ? await env.DB.prepare('SELECT version, questions_json FROM surveys WHERE org_id = ? AND version = ?').bind(formId, targetVersion).first()
     : await env.DB.prepare('SELECT version, questions_json FROM surveys WHERE org_id = ? ORDER BY version DESC LIMIT 1').bind(formId).first();
   if (!surveyRow) throw Object.assign(new Error('Unknown survey version for this form'), { status: 400 });
+
+  const cleanDeviceId = (typeof deviceId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(deviceId)) ? deviceId : null;
+  if (!isKiosk && cleanDeviceId) {
+    const expRow = await env.DB.prepare(`SELECT value_json FROM settings WHERE org_id = ? AND key = 'experience'`).bind(formId).first();
+    const exp = parseSetting(expRow, DEFAULT_EXPERIENCE);
+    if (exp.limitOnePerDevice) {
+      const prior = await env.DB.prepare('SELECT 1 FROM responses WHERE org_id = ? AND survey_version = ? AND device_id = ?')
+        .bind(formId, surveyRow.version, cleanDeviceId).first();
+      if (prior) throw Object.assign(new Error('You have already submitted a response from this device.'), { status: 409 });
+    }
+  }
 
   const questions = JSON.parse(surveyRow.questions_json).filter(q => q.active).sort((a, b) => a.order - b.order);
   const cleanAnswers = {}, aggStmts = [], visibleMap = new Map();
@@ -237,9 +255,9 @@ export async function saveValidatedResponse(env, formId, payload) {
   );
 
   const insertResp = env.DB.prepare(
-    `INSERT INTO responses (id, org_id, survey_version, answers_json, demographics_json, device_type, completion_time, submitted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(submissionId, formId, surveyRow.version, JSON.stringify(cleanAnswers), JSON.stringify(cleanDemo), metadata.deviceType, completionTime, new Date().toISOString());
+    `INSERT INTO responses (id, org_id, survey_version, answers_json, demographics_json, device_type, completion_time, submitted_at, device_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(submissionId, formId, surveyRow.version, JSON.stringify(cleanAnswers), JSON.stringify(cleanDemo), metadata.deviceType, completionTime, new Date().toISOString(), cleanDeviceId);
 
   await env.DB.batch([insertResp, ...aggStmts]);
   return { duplicate: false, id: submissionId };

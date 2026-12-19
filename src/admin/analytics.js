@@ -1,15 +1,28 @@
 import { el, formUrl } from '../shared/dom.js';
+import { animateCount } from '../shared/effects.js';
+let prevKpi = { resp: 0, starts: 0, rate: 0, avg: 0 };
 
 export function renderAnalytics(stats) {
   const agg = (m, o) => stats.aggregates.find(a => a.metric_key === m && a.option_key === o)?.count || 0;
   const totalResp = agg('meta', 'total'), avgSec = totalResp ? Math.round(agg('meta', 'completionTimeSum') / totalResp) : 0;
   const convRate = stats.totalStarts ? Math.min(100, Math.round((totalResp / stats.totalStarts) * 100)) : 0;
 
+  const v1 = el('div', { class: 'kpi-val' }, String(prevKpi.resp));
+  const v2 = el('div', { class: 'kpi-val' }, String(prevKpi.starts));
+  const v3 = el('div', { class: 'kpi-val' }, `${prevKpi.rate}%`);
+  const v4 = el('div', { class: 'kpi-val' }, `${prevKpi.avg}s`);
+
+  animateCount(v1, prevKpi.resp, totalResp);
+  animateCount(v2, prevKpi.starts, stats.totalStarts);
+  animateCount(v3, prevKpi.rate, convRate, '%');
+  animateCount(v4, prevKpi.avg, avgSec, 's');
+  prevKpi = { resp: totalResp, starts: stats.totalStarts, rate: convRate, avg: avgSec };
+
   const kpis = el('div', { class: 'grid-kpi' }, [
-    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Total Responses'), el('div', { class: 'kpi-val' }, String(totalResp))]),
-    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'QR Starts'), el('div', { class: 'kpi-val' }, String(stats.totalStarts))]),
-    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Completion Rate'), el('div', { class: 'kpi-val' }, `${convRate}%`)]),
-    el('div', { class: 'card' }, [el('div', { class: 'muted' }, 'Avg Time'), el('div', { class: 'kpi-val' }, `${avgSec}s`)])
+    el('div', { class: 'card anim-in', style: '--i:0' }, [el('div', { class: 'muted' }, 'Total Responses'), v1]),
+    el('div', { class: 'card anim-in', style: '--i:1' }, [el('div', { class: 'muted' }, 'QR Starts'), v2]),
+    el('div', { class: 'card anim-in', style: '--i:2' }, [el('div', { class: 'muted' }, 'Completion Rate'), v3]),
+    el('div', { class: 'card anim-in', style: '--i:3' }, [el('div', { class: 'muted' }, 'Avg Time'), v4])
   ]);
 
   const cards = stats.displaySurvey.questions.map((q, idx) => {

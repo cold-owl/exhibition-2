@@ -71,3 +71,12 @@ export async function flushQueue() {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
   } finally { flushing = false; }
 }
+export function getDeviceId() {
+  const key = 'exhibition_device_id';
+  let id = localStorage.getItem(key);
+  if (!id) {
+    id = uid();
+    localStorage.setItem(key, id);
+  }
+  return id;
+}

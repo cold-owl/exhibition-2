@@ -1,5 +1,6 @@
-import { uid, el, applyTheme, getDeviceType, getQueue, enqueueOrSend, flushQueue } from '../shared/dom.js';
+import { uid, el, applyTheme, getDeviceType, getDeviceId, getQueue, enqueueOrSend, flushQueue } from '../shared/dom.js';
 import { isMuted, toggleMute, playTap, playStart, playSuccess, playError } from '../shared/sound.js';
+import { launchConfetti, initCoolEffects } from '../shared/effects.js';
 
 const params = new URLSearchParams(location.search);
 const explicitForm = (params.get('form') || params.get('org') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -13,6 +14,15 @@ let surveyDom = null;
 
 const activeSlug = () => survey?.form?.slug || explicitForm || 'default';
 const soundOn = () => survey?.experience?.soundEnabled !== false;
+const votedKey = () => `exhibition_voted_${activeSlug()}`;
+
+function hasAlreadyVoted() {
+  if (isKiosk || !survey?.experience?.limitOnePerDevice) return false;
+  try {
+    const v = JSON.parse(localStorage.getItem(votedKey()) || 'null');
+    return Boolean(v && v.version === survey.version);
+  } catch { return false; }
+}
 
 function getVisibleSet() {
   const visibleMap = new Map();
@@ -41,7 +51,7 @@ function getVisibleSet() {
 function beginSurvey() {
   playStart(soundOn());
   stage = 'survey'; startTime = Date.now(); showWelcomeResults = false; surveyDom = null;
-  enqueueOrSend('/api/starts', { id: uid(), form: activeSlug(), deviceType: getDeviceType() }).catch(() => {});
+  enqueueOrSend('/api/starts', { id: uid(), form: activeSlug(), surveyVersion: survey.version, deviceType: getDeviceType() }).catch(() => {});
   render(); window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -65,7 +75,7 @@ async function loadSurvey() {
     applyTheme(survey.experience);
     document.title = survey.form?.name || survey.title || 'Exhibition Survey';
     if (prevVersion && prevVersion !== fresh.version) { answers = {}; surveyDom = null; }
-    if (stage === 'welcome' && fresh.welcome?.enabled === false) { beginSurvey(); return; }
+    if (stage === 'welcome' && fresh.welcome?.enabled === false && !hasAlreadyVoted()) { beginSurvey(); return; }
     if (stage !== 'done' && !surveyDom) render();
   } catch (err) {
     if (!survey) renderError(`Unable to load survey (${err?.message || 'offline'}).`);
@@ -147,7 +157,7 @@ function renderWelcomeShowcase() {
   const w = survey.welcome || {}, exp = survey.experience || {};
   const liveCount = survey.totalResponses ?? 0, qCount = survey.questions?.length || 0;
 
-  const topStrip = el('div', { class: 'welcome-top-bar' }, [
+  const topStrip = el('div', { class: 'welcome-top-bar anim-in', style: '--i:0' }, [
     w.showLiveCount !== false ? el('span', { class: 'badge ok' }, [el('span', { class: 'live-dot' }), `LIVE • ${liveCount} Responses`]) : el('span', {}),
     makeSoundBtn()
   ]);
@@ -170,7 +180,7 @@ function renderWelcomeShowcase() {
     }
   }, '📊 Live Poll Peek') : null;
 
-  const heroCard = el('section', { class: 'card welcome-hero' }, [
+  const heroCard = el('section', { class: 'card welcome-hero anim-in', style: '--i:1' }, [
     renderBrandHeader(),
     w.badge ? el('div', { class: 'welcome-badge' }, w.badge) : null,
     el('h1', {}, w.headline || survey.title),
@@ -183,30 +193,34 @@ function renderWelcomeShowcase() {
   ]);
 
   const demoStatus = el('p', { class: 'muted', style: 'margin:0.65rem 0 0; color:var(--cyan); display:none;' });
-  const demoBtns = ['🔥 Excited', '💡 Curious', '🚀 Inspired'].map(m => {
-    const b = el('button', {
-      type: 'button',
-      class: `option-btn ${demoMood === m ? 'selected' : ''}`,
-      onclick: () => {
-        demoMood = m; playTap(soundOn());
-        demoBtns.forEach((btn, idx) => btn.classList.toggle('selected', ['🔥 Excited', '💡 Curious', '🚀 Inspired'][idx] === m));
-        demoStatus.textContent = `Selected "${m}" — tap "${w.buttonText || 'Start Survey →'}" above to begin!`;
-        demoStatus.style.display = 'block';
-      }
-    }, m);
-    return b;
-  });
+  const moods = ['🔥 Excited', '💡 Curious', '🚀 Inspired'];
+  const demoBtns = moods.map(m => el('button', {
+    type: 'button',
+    class: `option-btn ${demoMood === m ? 'selected' : ''}`,
+    onclick: () => {
+      demoMood = m; playTap(soundOn());
+      demoBtns.forEach((btn, idx) => btn.classList.toggle('selected', moods[idx] === m));
+      demoStatus.textContent = `Selected "${m}" — tap "${w.buttonText || 'Start Survey →'}" above to begin!`;
+      demoStatus.style.display = 'block';
+    }
+  }, m));
 
-  const demoWidget = (w.showcaseMode !== false && w.showDemoCard !== false) ? el('div', { class: 'demo-box' }, [
+  const demoWidget = (w.showcaseMode !== false && w.showDemoCard !== false) ? el('div', { class: 'demo-box anim-in', style: '--i:2' }, [
     el('div', { class: 'muted', style: 'font-weight:600;' }, w.demoPrompt || 'Tap a mood below to test the interactive sound & glow:'),
     el('div', { class: 'demo-pill-row' }, demoBtns),
     demoStatus
   ]) : null;
 
   const stepsGrid = (w.showcaseMode !== false && w.highlights?.length) ? el('div', { class: 'demo-grid' }, [
-    ...w.highlights.slice(0, 3).map((h, i) => el('div', { class: 'card demo-step-card' }, [el('div', { class: 'demo-step-num' }, `0${i + 1} / HIGHLIGHT`), el('strong', {}, h)])),
-    w.highlights.length < 3 ? el('div', { class: 'card demo-step-card' }, [el('div', { class: 'demo-step-num' }, 'QUESTIONS'), el('strong', {}, `${qCount} Quick Questions`)]) : null
-  ]) : (w.highlights?.length ? el('div', { class: 'highlight-pills' }, w.highlights.map(h => el('span', { class: 'highlight-pill' }, h))) : null);
+    ...w.highlights.slice(0, 3).map((h, i) => el('div', { class: 'card demo-step-card anim-in', style: `--i:${i + 3}` }, [
+      el('div', { class: 'demo-step-num' }, `0${i + 1} / HIGHLIGHT`),
+      el('strong', {}, h)
+    ])),
+    w.highlights.length < 3 ? el('div', { class: 'card demo-step-card anim-in', style: `--i:${w.highlights.length + 3}` }, [
+      el('div', { class: 'demo-step-num' }, 'QUESTIONS'),
+      el('strong', {}, `${qCount} Quick Questions`)
+    ]) : null
+  ]) : (w.highlights?.length ? el('div', { class: 'highlight-pills anim-in', style: '--i:3' }, w.highlights.map(h => el('span', { class: 'highlight-pill' }, h))) : null);
 
   const adminLink = isKiosk ? null : el('p', { class: 'muted', style: 'text-align:center; margin-top:1.35rem;' },
     el('a', { href: `/admin.html?form=${encodeURIComponent(activeSlug())}`, class: 'muted' }, 'Organizer Admin Dashboard')
@@ -302,6 +316,7 @@ function renderSurveyScreen() {
       const visibleMap = getVisibleSet();
       const missingItem = items.find(it => visibleMap.get(it.q.id) && it.q.required && !isAnswered(it.q));
       if (missingItem) {
+        launchConfetti();
         playError(soundOn());
         errorBanner.textContent = `Please answer: "${missingItem.q.prompt}"`;
         errorBanner.style.display = 'block';
@@ -311,8 +326,14 @@ function renderSurveyScreen() {
       submitBtn.disabled = true; submitBtn.textContent = 'Submitting…';
       try {
         const completionTime = Math.max(2, Math.min(600, Math.round((Date.now() - startTime) / 1000)));
-        const res = await enqueueOrSend('/api/responses', { id: uid(), form: activeSlug(), answers, demographics, metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime } });
+        const res = await enqueueOrSend('/api/responses', {
+          id: uid(), form: activeSlug(), answers, demographics,
+          deviceId: getDeviceId(), isKiosk,
+          metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
+        });
+        launchConfetti();
         playSuccess(soundOn());
+        if (!isKiosk) localStorage.setItem(votedKey(), JSON.stringify({ version: survey.version, at: Date.now() }));
         surveyDom = null; stage = 'done';
         submittedState = { offline: res.offline, countdown: isKiosk ? (survey.experience?.showLiveResults ? 8 : 4) : undefined, liveResults: null };
         render();
@@ -327,6 +348,7 @@ function renderSurveyScreen() {
           }, 1000);
         }
       } catch (err) {
+        launchConfetti();
         playError(soundOn());
         errorBanner.textContent = err.message; errorBanner.style.display = 'block';
         submitBtn.disabled = false; submitBtn.textContent = 'Submit Survey';
@@ -368,7 +390,33 @@ function render() {
   if (survey.isDirectory) return renderDirectory();
   const exp = survey.experience || {};
 
+  if (stage !== 'done' && hasAlreadyVoted()) {
+    const resultsBox = el('div');
+    if (exp.showLiveResults) {
+      resultsBox.appendChild(renderLiveResultsBlock(welcomeResults));
+      if (!welcomeResults) {
+        fetch(`/api/results?form=${encodeURIComponent(activeSlug())}`).then(r => r.ok ? r.json() : null).then(d => {
+          welcomeResults = d;
+          resultsBox.replaceChildren(...[renderLiveResultsBlock(d)].filter(Boolean));
+        }).catch(() => {});
+      }
+    }
+    root.replaceChildren(...[
+      el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.25rem;' }, [
+        renderBrandHeader(),
+        el('div', { class: 'welcome-badge' }, 'ALREADY SUBMITTED'),
+        el('h1', {}, exp.thankYouTitle || 'Thank You!'),
+        el('p', { class: 'muted' }, 'You have already submitted a response for this form from this device.'),
+        exp.boothBadge ? el('div', { class: 'badge ok', style: 'margin:0.85rem auto;' }, exp.boothBadge) : null
+      ]),
+      exp.showLiveResults ? resultsBox : null,
+      el('p', { class: 'muted', style: 'text-align:center; margin-top:1.25rem;' }, el('a', { href: `/admin.html?form=${encodeURIComponent(activeSlug())}`, class: 'muted' }, 'Organizer Admin Dashboard'))
+    ].filter(Boolean));
+    return;
+  }
+
   if (stage === 'done' && submittedState) {
+    const canSubmitAnother = isKiosk || !exp.limitOnePerDevice;
     root.replaceChildren(...[
       el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.25rem;' }, [
         renderBrandHeader(),
@@ -377,7 +425,7 @@ function render() {
         exp.boothBadge ? el('div', { class: 'badge ok', style: 'margin:0.85rem auto;' }, exp.boothBadge) : null,
         submittedState.countdown !== undefined
           ? el('div', { style: 'margin-top:0.75rem;' }, [el('span', { class: 'badge' }, `Next visitor in ${submittedState.countdown}s…`), el('div', { style: 'margin-top:0.75rem;' }, el('button', { class: 'sm', onclick: resetSurvey }, 'Done / Next Visitor'))])
-          : el('div', { style: 'margin-top:1rem;' }, el('button', { class: 'primary', onclick: resetSurvey }, 'Back to Welcome'))
+          : (canSubmitAnother ? el('div', { style: 'margin-top:1rem;' }, el('button', { class: 'primary', onclick: resetSurvey }, 'Back to Welcome')) : null)
       ]),
       (!submittedState.offline && exp.showLiveResults) ? renderLiveResultsBlock(submittedState.liveResults) : null
     ].filter(Boolean));
@@ -391,4 +439,5 @@ function render() {
 window.addEventListener('online', () => { flushQueue(); if (stage === 'survey' && surveyDom) renderSurveyScreen(); });
 window.addEventListener('offline', () => { if (stage === 'survey' && surveyDom) renderSurveyScreen(); });
 flushQueue();
+initCoolEffects();
 loadSurvey();
