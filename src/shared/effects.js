@@ -166,6 +166,7 @@ function initClickShockwave() {
       ring.className = 'click-ring';
       ring.style.left = `${e.clientX}px`;
       ring.style.top = `${e.clientY}px`;
+      ring.className = 'click-ring no-print';
       document.body.appendChild(ring);
       setTimeout(() => ring.remove(), 560);
     },
