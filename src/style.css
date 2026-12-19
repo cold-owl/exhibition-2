@@ -632,3 +632,198 @@ button.primary::after, .btn.primary::after {
     animation: none !important;
   }
 }
+
+/* === Cursor Halo, Spotlight, Shockwaves & Ambient Particles === */
+
+.ambient-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+main.container, .site-footer {
+  position: relative;
+  z-index: 1;
+}
+
+.click-ring {
+  position: fixed;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--cyan);
+  box-shadow: 0 0 14px var(--cyan);
+  transform: translate(-50%, -50%) scale(0.4);
+  pointer-events: none;
+  z-index: 9998;
+  animation: clickRingOut 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes clickRingOut {
+  0% { opacity: 0.9; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(4.2); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card {
+    overflow: hidden;
+  }
+
+  .card:not(.welcome-hero)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(320px circle at var(--mx, -500px) var(--my, -500px), rgba(56, 189, 248, 0.13), transparent 65%);
+    opacity: 0;
+    transition: opacity 0.25s ease;
+    pointer-events: none;
+  }
+
+  .card:not(.welcome-hero):hover::after {
+    opacity: 1;
+  }
+
+  .welcome-hero, .demo-step-card {
+    transition: transform 0.18s ease-out, border-color 0.25s ease, box-shadow 0.25s ease;
+    will-change: transform;
+  }
+
+  .cursor-dot, .cursor-halo {
+    position: fixed;
+    top: 0;
+    left: 0;
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 9999;
+    transition: opacity 0.2s ease, width 0.2s ease, height 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  }
+
+  .cursor-dot {
+    width: 8px;
+    height: 8px;
+    background: var(--cyan);
+    box-shadow: 0 0 12px var(--cyan);
+  }
+
+  .cursor-dot.active {
+    width: 12px;
+    height: 12px;
+    background: var(--pink);
+    box-shadow: 0 0 16px var(--pink);
+  }
+
+  .cursor-halo {
+    width: 34px;
+    height: 34px;
+    border: 1.5px solid rgba(56, 189, 248, 0.55);
+    background: radial-gradient(circle, rgba(0, 240, 255, 0.14), transparent 70%);
+  }
+
+  .cursor-halo.active {
+    width: 52px;
+    height: 52px;
+    border-color: var(--pink);
+    background: radial-gradient(circle, rgba(236, 72, 153, 0.18), transparent 70%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-canvas, .click-ring, .cursor-dot, .cursor-halo { display: none !important; }
+}
+/* Three.js & 2D Ambient Canvas Layer */
+.three-bg-canvas,
+.ambient-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+main.container,
+.site-footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* Mouse-tracking Radial Spotlight on Cards (uses --mx / --my from effects.js) */
+@media (hover: hover) and (pointer: fine) {
+  .card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(
+      340px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(56, 189, 248, 0.12),
+      transparent 60%
+    );
+    opacity: 0;
+    transition: opacity 0.25s ease;
+    pointer-events: none;
+  }
+  .card:hover::after {
+    opacity: 1;
+  }
+}
+
+/* Click Shockwave Ring */
+.click-ring {
+  position: fixed;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid var(--cyan);
+  transform: translate(-50%, -50%) scale(0.4);
+  pointer-events: none;
+  z-index: 9998;
+  animation: clickRipple 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes clickRipple {
+  0% { opacity: 0.85; transform: translate(-50%, -50%) scale(0.4); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(4.2); }
+}
+
+/* Neon Pointer Cursor */
+.cursor-dot,
+.cursor-halo {
+  position: fixed;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 9999;
+  opacity: 0;
+  transition: opacity 0.2s ease, width 0.2s ease, height 0.2s ease, border-color 0.2s ease;
+}
+
+.cursor-dot {
+  width: 7px;
+  height: 7px;
+  background: var(--cyan);
+  box-shadow: 0 0 10px var(--cyan);
+}
+
+.cursor-halo {
+  width: 30px;
+  height: 30px;
+  border: 1.5px solid rgba(56, 189, 248, 0.45);
+}
+
+.cursor-dot.active {
+  transform: translate3d(0, 0, 0) scale(1.4);
+  background: var(--pink);
+}
+
+.cursor-halo.active {
+  width: 44px;
+  height: 44px;
+  border-color: var(--pink);
+}

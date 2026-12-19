@@ -20,8 +20,11 @@ export function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+import { syncSceneTheme } from './effects.js';
+
 export function applyTheme(exp) {
   document.documentElement.dataset.theme = exp?.themePreset || 'cyber';
+  syncSceneTheme();
 }
 
 export function formUrl(slug, kiosk = false) {

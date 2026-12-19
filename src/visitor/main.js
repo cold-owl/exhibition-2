@@ -1,6 +1,14 @@
 import { uid, el, applyTheme, getDeviceType, getDeviceId, getQueue, enqueueOrSend, flushQueue } from '../shared/dom.js';
 import { isMuted, toggleMute, playTap, playStart, playSuccess, playError } from '../shared/sound.js';
-import { launchConfetti, initCoolEffects } from '../shared/effects.js';
+import {
+  launchConfetti,
+  initCoolEffects,
+  pulseScene,
+  setSceneProgress,
+  celebrateScene,
+  syncSceneTheme,
+  triggerHaptic
+} from '../shared/effects.js';
 
 const params = new URLSearchParams(location.search);
 const explicitForm = (params.get('form') || params.get('org') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
@@ -15,6 +23,11 @@ let surveyDom = null;
 const activeSlug = () => survey?.form?.slug || explicitForm || 'default';
 const soundOn = () => survey?.experience?.soundEnabled !== false;
 const votedKey = () => `exhibition_voted_${activeSlug()}`;
+
+function applyAndSyncTheme(exp) {
+  applyTheme(exp);
+  syncSceneTheme();
+}
 
 function hasAlreadyVoted() {
   if (isKiosk || !survey?.experience?.limitOnePerDevice) return false;
@@ -50,6 +63,8 @@ function getVisibleSet() {
 
 function beginSurvey() {
   playStart(soundOn());
+  pulseScene(0.95);
+  triggerHaptic(12);
   stage = 'survey'; startTime = Date.now(); showWelcomeResults = false; surveyDom = null;
   enqueueOrSend('/api/starts', { id: uid(), form: activeSlug(), surveyVersion: survey.version, deviceType: getDeviceType() }).catch(() => {});
   render(); window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -59,7 +74,8 @@ async function loadSurvey() {
   try {
     const cached = localStorage.getItem(CACHE_SURVEY_KEY);
     if (cached) {
-      survey = JSON.parse(cached); applyTheme(survey.experience);
+      survey = JSON.parse(cached);
+      applyAndSyncTheme(survey.experience);
       if (!survey.isDirectory && survey.welcome?.enabled === false) { stage = 'survey'; startTime = Date.now(); }
       render();
     }
@@ -71,8 +87,13 @@ async function loadSurvey() {
     const fresh = await res.json(), prevVersion = survey?.version;
     survey = fresh;
     localStorage.setItem(CACHE_SURVEY_KEY, JSON.stringify(survey));
-    if (fresh.isDirectory) { applyTheme({ themePreset: 'cyber' }); document.title = fresh.directory?.hubTitle || 'Exhibition Portal'; render(); return; }
-    applyTheme(survey.experience);
+    if (fresh.isDirectory) {
+      applyAndSyncTheme({ themePreset: 'cyber' });
+      document.title = fresh.directory?.hubTitle || 'Exhibition Portal';
+      render();
+      return;
+    }
+    applyAndSyncTheme(survey.experience);
     document.title = survey.form?.name || survey.title || 'Exhibition Survey';
     if (prevVersion && prevVersion !== fresh.version) { answers = {}; surveyDom = null; }
     if (stage === 'welcome' && fresh.welcome?.enabled === false && !hasAlreadyVoted()) { beginSurvey(); return; }
@@ -92,6 +113,8 @@ const isAnswered = q => q.type === 'multi_choice' ? (Array.isArray(answers[q.id]
 function resetSurvey() {
   answers = {}; demographics = { ageGroup: 'Skipped', gender: 'Skipped', occupation: 'Skipped' };
   submittedState = null; demoMood = ''; showWelcomeResults = false; surveyDom = null;
+  setSceneProgress(0);
+  pulseScene(0.5);
   if (survey?.welcome?.enabled !== false) { stage = 'welcome'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   else beginSurvey();
 }
@@ -102,6 +125,7 @@ function makeSoundBtn() {
   btn.onclick = () => {
     const nowMuted = toggleMute();
     btn.textContent = nowMuted ? '🔇 Muted' : '🔊 Sound';
+    pulseScene(0.45);
     if (!nowMuted) playTap(true);
   };
   return btn;
@@ -118,6 +142,7 @@ function renderBrandHeader() {
 
 function renderDirectory() {
   const dir = survey.directory || {}, forms = survey.forms || [];
+  setSceneProgress(0.2);
   root.replaceChildren(...[
     el('section', { class: 'card welcome-hero' }, [
       el('div', { class: 'welcome-badge' }, 'EXHIBITION DIRECTORY'),
@@ -156,6 +181,7 @@ function renderLiveResultsBlock(results) {
 function renderWelcomeShowcase() {
   const w = survey.welcome || {}, exp = survey.experience || {};
   const liveCount = survey.totalResponses ?? 0, qCount = survey.questions?.length || 0;
+  setSceneProgress(0);
 
   const topStrip = el('div', { class: 'welcome-top-bar anim-in', style: '--i:0' }, [
     w.showLiveCount !== false ? el('span', { class: 'badge ok' }, [el('span', { class: 'live-dot' }), `LIVE • ${liveCount} Responses`]) : el('span', {}),
@@ -167,6 +193,8 @@ function renderWelcomeShowcase() {
     type: 'button',
     onclick: () => {
       playTap(soundOn());
+      pulseScene(0.65);
+      triggerHaptic(8);
       showWelcomeResults = !showWelcomeResults;
       peekBtn.textContent = showWelcomeResults ? 'Hide Live Poll' : '📊 Live Poll Peek';
       if (!showWelcomeResults) { peekHost.replaceChildren(); return; }
@@ -198,7 +226,10 @@ function renderWelcomeShowcase() {
     type: 'button',
     class: `option-btn ${demoMood === m ? 'selected' : ''}`,
     onclick: () => {
-      demoMood = m; playTap(soundOn());
+      demoMood = m;
+      playTap(soundOn());
+      pulseScene(0.85);
+      triggerHaptic(10);
       demoBtns.forEach((btn, idx) => btn.classList.toggle('selected', moods[idx] === m));
       demoStatus.textContent = `Selected "${m}" — tap "${w.buttonText || 'Start Survey →'}" above to begin!`;
       demoStatus.style.display = 'block';
@@ -257,6 +288,7 @@ function updateSurveyUI() {
   const pct = reqTotal ? Math.round((reqDone / reqTotal) * 100) : 100;
   surveyDom.progressFill.style.width = `${pct}%`;
   if (surveyDom.progressLabel) surveyDom.progressLabel.textContent = `${reqDone}/${reqTotal} required`;
+  setSceneProgress(pct / 100);
 }
 
 function renderSurveyScreen() {
@@ -271,13 +303,33 @@ function renderSurveyScreen() {
 
     if (q.type === 'single_choice') {
       q.options.forEach(opt => {
-        const b = el('button', { type: 'button', class: 'option-btn', onclick: () => { answers[q.id] = opt; playTap(soundOn()); updateSurveyUI(); } }, opt);
+        const b = el('button', {
+          type: 'button',
+          class: 'option-btn',
+          onclick: () => {
+            answers[q.id] = opt;
+            playTap(soundOn());
+            pulseScene(0.85);
+            triggerHaptic(10);
+            updateSurveyUI();
+          }
+        }, opt);
         btnEntries.push([opt, b]); children.push(b);
       });
     } else if (q.type === 'rating_5') {
       const row = el('div', { class: 'rating-row' });
       q.options.forEach(opt => {
-        const b = el('button', { type: 'button', class: 'option-btn', onclick: () => { answers[q.id] = opt; playTap(soundOn()); updateSurveyUI(); } }, opt);
+        const b = el('button', {
+          type: 'button',
+          class: 'option-btn',
+          onclick: () => {
+            answers[q.id] = opt;
+            playTap(soundOn());
+            pulseScene(0.9);
+            triggerHaptic(10);
+            updateSurveyUI();
+          }
+        }, opt);
         btnEntries.push([opt, b]); row.appendChild(b);
       });
       children.push(row);
@@ -288,13 +340,28 @@ function renderSurveyScreen() {
           onclick: () => {
             const sel = Array.isArray(answers[q.id]) ? answers[q.id] : [];
             answers[q.id] = sel.includes(opt) ? sel.filter(x => x !== opt) : [...sel, opt];
-            playTap(soundOn()); updateSurveyUI();
+            playTap(soundOn());
+            pulseScene(0.85);
+            triggerHaptic(10);
+            updateSurveyUI();
           }
         }, `☐ ${opt}`);
         btnEntries.push([opt, b]); children.push(b);
       });
     } else if (q.type === 'short_text') {
-      const ta = el('textarea', { maxlength: '300', placeholder: 'Write a brief response (max 300 characters)…', oninput: e => { answers[q.id] = e.target.value; } });
+      const ta = el('textarea', {
+        maxlength: '300',
+        placeholder: 'Write a brief response (max 300 characters)…',
+        oninput: e => {
+          const hadText = Boolean(answers[q.id]?.trim());
+          answers[q.id] = e.target.value;
+          const hasText = Boolean(e.target.value.trim());
+          if (hadText !== hasText) {
+            pulseScene(0.45);
+            updateSurveyUI();
+          }
+        }
+      });
       ta.value = answers[q.id] || '';
       children.push(el('div', { style: 'margin-top:0.6rem;' }, ta));
     }
@@ -306,7 +373,14 @@ function renderSurveyScreen() {
 
   const makeSelect = (label, key, opts) => el('div', { style: 'flex:1; min-width:150px;' }, [
     el('label', { class: 'muted' }, label),
-    el('select', { onchange: e => { demographics[key] = e.target.value; playTap(soundOn()); } }, opts.map(o => el('option', { value: o, selected: demographics[key] === o ? 'selected' : null }, o)))
+    el('select', {
+      onchange: e => {
+        demographics[key] = e.target.value;
+        playTap(soundOn());
+        pulseScene(0.55);
+        triggerHaptic(8);
+      }
+    }, opts.map(o => el('option', { value: o, selected: demographics[key] === o ? 'selected' : null }, o)))
   ]);
 
   const errorBanner = el('p', { style: 'color:#f43f5e; display:none;' });
@@ -316,7 +390,8 @@ function renderSurveyScreen() {
       const visibleMap = getVisibleSet();
       const missingItem = items.find(it => visibleMap.get(it.q.id) && it.q.required && !isAnswered(it.q));
       if (missingItem) {
-        launchConfetti();
+        pulseScene(0.4);
+        triggerHaptic([15, 30, 15]);
         playError(soundOn());
         errorBanner.textContent = `Please answer: "${missingItem.q.prompt}"`;
         errorBanner.style.display = 'block';
@@ -332,6 +407,8 @@ function renderSurveyScreen() {
           metadata: { surveyVersion: survey.version, deviceType: getDeviceType(), completionTime }
         });
         launchConfetti();
+        celebrateScene();
+        triggerHaptic(24);
         playSuccess(soundOn());
         if (!isKiosk) localStorage.setItem(votedKey(), JSON.stringify({ version: survey.version, at: Date.now() }));
         surveyDom = null; stage = 'done';
@@ -348,7 +425,8 @@ function renderSurveyScreen() {
           }, 1000);
         }
       } catch (err) {
-        launchConfetti();
+        pulseScene(0.4);
+        triggerHaptic([15, 30, 15]);
         playError(soundOn());
         errorBanner.textContent = err.message; errorBanner.style.display = 'block';
         submitBtn.disabled = false; submitBtn.textContent = 'Submit Survey';
@@ -366,7 +444,20 @@ function renderSurveyScreen() {
     ]),
     el('div', { class: 'card' }, [
       renderBrandHeader(),
-      el('div', { class: 'row between' }, [el('h1', {}, survey.title), survey.welcome?.enabled !== false ? el('button', { class: 'sm', onclick: () => { playTap(soundOn()); surveyDom = null; stage = 'welcome'; render(); } }, '← Welcome') : null]),
+      el('div', { class: 'row between' }, [
+        el('h1', {}, survey.title),
+        survey.welcome?.enabled !== false ? el('button', {
+          class: 'sm',
+          onclick: () => {
+            playTap(soundOn());
+            pulseScene(0.5);
+            setSceneProgress(0);
+            surveyDom = null;
+            stage = 'welcome';
+            render();
+          }
+        }, '← Welcome') : null
+      ]),
       el('p', { class: 'muted' }, survey.subtitle)
     ]),
     ...items.map(it => it.card),
@@ -391,6 +482,7 @@ function render() {
   const exp = survey.experience || {};
 
   if (stage !== 'done' && hasAlreadyVoted()) {
+    setSceneProgress(1);
     const resultsBox = el('div');
     if (exp.showLiveResults) {
       resultsBox.appendChild(renderLiveResultsBlock(welcomeResults));
@@ -416,6 +508,7 @@ function render() {
   }
 
   if (stage === 'done' && submittedState) {
+    setSceneProgress(1);
     const canSubmitAnother = isKiosk || !exp.limitOnePerDevice;
     root.replaceChildren(...[
       el('div', { class: 'card', style: 'text-align:center; padding: 2.25rem 1.25rem; margin-top:1.25rem;' }, [
