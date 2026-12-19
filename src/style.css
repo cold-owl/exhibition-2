@@ -1,11 +1,11 @@
 :root {
   --bg: #050814;
-  --surface: rgba(13, 19, 40, 0.88);
-  --surface-2: rgba(24, 34, 68, 0.88);
-  --input-bg: rgba(5, 8, 20, 0.85);
-  --option-bg: rgba(6, 10, 24, 0.78);
-  --sticky-bg: rgba(5, 8, 20, 0.92);
-  --border: rgba(148, 163, 184, 0.2);
+  --surface: rgba(13, 19, 40, 0.72);
+  --surface-2: rgba(24, 34, 68, 0.78);
+  --input-bg: rgba(5, 8, 20, 0.8);
+  --option-bg: rgba(6, 10, 24, 0.68);
+  --sticky-bg: rgba(5, 8, 20, 0.84);
+  --border: rgba(148, 163, 184, 0.22);
   --text: #f8fafc;
   --muted: #94a3b8;
   --selected-text: #ffffff;
@@ -58,11 +58,11 @@
 
 :root[data-theme="daylight"] {
   --bg: #f1f5f9;
-  --surface: rgba(255, 255, 255, 0.96);
-  --surface-2: #e2e8f0;
-  --input-bg: #ffffff;
-  --option-bg: #f8fafc;
-  --sticky-bg: rgba(241, 245, 249, 0.95);
+  --surface: rgba(255, 255, 255, 0.78);
+  --surface-2: rgba(226, 232, 240, 0.85);
+  --input-bg: rgba(255, 255, 255, 0.9);
+  --option-bg: rgba(248, 250, 252, 0.82);
+  --sticky-bg: rgba(241, 245, 249, 0.88);
   --border: rgba(15, 23, 42, 0.14);
   --text: #0f172a;
   --muted: #475569;
@@ -112,11 +112,13 @@ body {
 .card {
   position: relative;
   background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 1.25rem;
   margin-bottom: 1.05rem;
-  box-shadow: 0 12px 34px -10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  box-shadow: 0 12px 34px -10px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.09);
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
   overflow-wrap: break-word;
 }
@@ -222,8 +224,8 @@ button, .btn {
 
 @media (hover: hover) {
   .card:hover {
-    border-color: rgba(56, 189, 248, 0.4);
-    box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.3), 0 0 24px -12px var(--cyan);
+    border-color: rgba(56, 189, 248, 0.45);
+    box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.32), 0 0 26px -12px var(--cyan);
   }
   button:hover:not(:disabled), .btn:hover {
     transform: translateY(-1px);
@@ -300,8 +302,8 @@ textarea { min-height: 92px; resize: vertical; }
   top: 0;
   z-index: 20;
   background: var(--sticky-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
   padding: 0.7rem 0.25rem;
   margin-bottom: 1rem;
@@ -485,6 +487,8 @@ body.presentation .container.wide { max-width: 1400px; }
   padding: 1.15rem;
   border-radius: 16px;
   background: var(--option-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px dashed rgba(56, 189, 248, 0.35);
   text-align: center;
 }
@@ -549,7 +553,6 @@ body.presentation .container.wide { max-width: 1400px; }
   animation-delay: calc(var(--i, 0) * 55ms);
 }
 
-/* Shimmer sweep on Primary CTA buttons */
 button.primary, .btn.primary {
   position: relative;
   overflow: hidden;
@@ -573,7 +576,6 @@ button.primary::after, .btn.primary::after {
   100% { left: 135%; }
 }
 
-/* Animated neon border aura on Welcome Hero */
 .welcome-hero::before {
   content: '';
   position: absolute;
@@ -594,7 +596,6 @@ button.primary::after, .btn.primary::after {
   100% { background-position: 250% 50%; }
 }
 
-/* Snappy option selection pop */
 @keyframes optionPop {
   0% { transform: scale(0.98); }
   55% { transform: scale(1.015); }
@@ -605,7 +606,6 @@ button.primary::after, .btn.primary::after {
   animation: optionPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Subtle sheen on progress & chart bars */
 .progress-fill, .bar-fill {
   position: relative;
   overflow: hidden;
@@ -633,8 +633,9 @@ button.primary::after, .btn.primary::after {
   }
 }
 
-/* === Cursor Halo, Spotlight, Shockwaves & Ambient Particles === */
+/* === Three.js / 2D Canvas Layer, Cursor Halo, Spotlight & Shockwaves === */
 
+.three-bg-canvas,
 .ambient-canvas {
   position: fixed;
   inset: 0;
@@ -644,22 +645,23 @@ button.primary::after, .btn.primary::after {
   z-index: 0;
 }
 
-main.container, .site-footer {
+main.container,
+.site-footer {
   position: relative;
   z-index: 1;
 }
 
 .click-ring {
   position: fixed;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 2px solid var(--cyan);
   box-shadow: 0 0 14px var(--cyan);
   transform: translate(-50%, -50%) scale(0.4);
   pointer-events: none;
   z-index: 9998;
-  animation: clickRingOut 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: clickRingOut 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes clickRingOut {
@@ -677,7 +679,7 @@ main.container, .site-footer {
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    background: radial-gradient(320px circle at var(--mx, -500px) var(--my, -500px), rgba(56, 189, 248, 0.13), transparent 65%);
+    background: radial-gradient(340px circle at var(--mx, -500px) var(--my, -500px), rgba(56, 189, 248, 0.14), transparent 62%);
     opacity: 0;
     transition: opacity 0.25s ease;
     pointer-events: none;
@@ -733,97 +735,5 @@ main.container, .site-footer {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ambient-canvas, .click-ring, .cursor-dot, .cursor-halo { display: none !important; }
-}
-/* Three.js & 2D Ambient Canvas Layer */
-.three-bg-canvas,
-.ambient-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 0;
-}
-
-main.container,
-.site-footer {
-  position: relative;
-  z-index: 1;
-}
-
-/* Mouse-tracking Radial Spotlight on Cards (uses --mx / --my from effects.js) */
-@media (hover: hover) and (pointer: fine) {
-  .card::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: radial-gradient(
-      340px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(56, 189, 248, 0.12),
-      transparent 60%
-    );
-    opacity: 0;
-    transition: opacity 0.25s ease;
-    pointer-events: none;
-  }
-  .card:hover::after {
-    opacity: 1;
-  }
-}
-
-/* Click Shockwave Ring */
-.click-ring {
-  position: fixed;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  border: 2px solid var(--cyan);
-  transform: translate(-50%, -50%) scale(0.4);
-  pointer-events: none;
-  z-index: 9998;
-  animation: clickRipple 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes clickRipple {
-  0% { opacity: 0.85; transform: translate(-50%, -50%) scale(0.4); }
-  100% { opacity: 0; transform: translate(-50%, -50%) scale(4.2); }
-}
-
-/* Neon Pointer Cursor */
-.cursor-dot,
-.cursor-halo {
-  position: fixed;
-  top: 0;
-  left: 0;
-  border-radius: 999px;
-  pointer-events: none;
-  z-index: 9999;
-  opacity: 0;
-  transition: opacity 0.2s ease, width 0.2s ease, height 0.2s ease, border-color 0.2s ease;
-}
-
-.cursor-dot {
-  width: 7px;
-  height: 7px;
-  background: var(--cyan);
-  box-shadow: 0 0 10px var(--cyan);
-}
-
-.cursor-halo {
-  width: 30px;
-  height: 30px;
-  border: 1.5px solid rgba(56, 189, 248, 0.45);
-}
-
-.cursor-dot.active {
-  transform: translate3d(0, 0, 0) scale(1.4);
-  background: var(--pink);
-}
-
-.cursor-halo.active {
-  width: 44px;
-  height: 44px;
-  border-color: var(--pink);
+  .three-bg-canvas, .ambient-canvas, .click-ring, .cursor-dot, .cursor-halo { display: none !important; }
 }

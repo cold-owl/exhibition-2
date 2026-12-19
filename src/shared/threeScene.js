@@ -1,3 +1,4 @@
+// src/shared/threeScene.js
 import * as THREE from 'three';
 
 function readThemePalette() {
@@ -13,8 +14,6 @@ function readThemePalette() {
 }
 
 export function createThreeExhibitionScene() {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
-
   const canvas = document.createElement('canvas');
   canvas.className = 'three-bg-canvas no-print';
   document.body.prepend(canvas);
@@ -27,51 +26,15 @@ export function createThreeExhibitionScene() {
       antialias: window.innerWidth >= 768,
       powerPreference: 'high-performance'
     });
-  } catch {
+  } catch (err) {
+    console.warn('Three.js WebGL unavailable, falling back to 2D:', err);
     canvas.remove();
     return null;
   }
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
-  camera.position.set(0, 0, 9.5);
-
-  const resize = () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-  };
-  resize();
-  window.addEventListener('resize', resize, { passive: true });
-
-  const palette = readThemePalette();
-  const isMobile = window.innerWidth < 640;
-
-  // 1. Custom GLSL Morphing Particle Field
-  const count = isMobile ? 750 : 1500;
-  const positions = new Float32Array(count * 3);
-  const seeds = new Float32Array(count * 3);
-
-  for (let i = 0; i < count; i++) {
-    const i3 = i * 3;
-    const theta = Math.random() * Math.PI * 2;
-    const phi = Math.acos(2 * Math.random() - 1);
-    const r = 2.6 + Math.random() * 4.2;
-    positions[i3] = r * Math.sin(phi) * Math.cos(theta);
-    positions[i3 + 1] = r * Math.sin(phi) * Math.sin(theta) * 0.78;
-    positions[i3 + 2] = r * Math.cos(phi);
-
-    seeds[i3] = Math.random();
-    seeds[i3 + 1] = Math.random();
-    seeds[i3 + 2] = 0.6 + Math.random() * 1.4;
-  }
-
-  const particleGeo = new THREE.BufferGeometry();
-  particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  particleGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
+  const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(0, 0.6, 10);
 
   const uniforms = {
     uTime: { value: 0 },
@@ -79,12 +42,106 @@ export function createThreeExhibitionScene() {
     uProgress: { value: 0 },
     uCelebrate: { value: 0 },
     uPointer: { value: new THREE.Vector2(0, 0) },
-    uColor1: { value: palette.c1.clone() },
-    uColor2: { value: palette.c2.clone() },
-    uColor3: { value: palette.c3.clone() },
-    uAlphaScale: { value: palette.isLight ? 0.55 : 0.9 },
+    uColor1: { value: new THREE.Color('#00f0ff') },
+    uColor2: { value: new THREE.Color('#6366f1') },
+    uColor3: { value: new THREE.Color('#ec4899') },
+    uAlphaScale: { value: 1.0 },
     uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.75) }
   };
+
+  const palette = readThemePalette();
+  uniforms.uColor1.value.copy(palette.c1);
+  uniforms.uColor2.value.copy(palette.c2);
+  uniforms.uColor3.value.copy(palette.c3);
+  uniforms.uAlphaScale.value = palette.isLight ? 0.65 : 1.0;
+
+  const resize = () => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const pr = Math.min(window.devicePixelRatio || 1, 1.75);
+    uniforms.uPixelRatio.value = pr;
+    renderer.setPixelRatio(pr);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  resize();
+  window.addEventListener('resize', resize, { passive: true });
+
+  const isMobile = window.innerWidth < 640;
+
+  // 1. Full-Viewport 3D GLSL Undulating Wave Mesh (visible across entire screen)
+  const waveGeo = new THREE.PlaneGeometry(28, 16, isMobile ? 36 : 64, isMobile ? 22 : 38);
+  const waveMat = new THREE.ShaderMaterial({
+    uniforms,
+    wireframe: true,
+    transparent: true,
+    depthWrite: false,
+    blending: palette.isLight ? THREE.NormalBlending : THREE.AdditiveBlending,
+    vertexShader: `
+      uniform float uTime;
+      uniform float uPulse;
+      uniform float uProgress;
+      uniform vec2 uPointer;
+      varying float vElev;
+      varying float vEdge;
+
+      void main() {
+        vec3 p = position;
+        float wave1 = sin(p.x * 0.42 + uTime * 0.85) * cos(p.y * 0.52 + uTime * 0.65);
+        float wave2 = sin((p.x + p.y) * 0.32 - uTime * 0.55) * 0.6;
+        float dist = length(p.xy - uPointer * vec2(6.0, 3.5));
+        float ripple = sin(dist * 1.4 - (1.0 - uPulse) * 9.0) * uPulse * 1.35;
+        float hoverBump = exp(-dist * 0.28) * 1.1;
+
+        p.z += (wave1 + wave2) * (0.95 + uProgress * 0.55) + ripple + hoverBump;
+        vElev = p.z;
+        vEdge = smoothstep(14.0, 3.0, length(p.xy));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor1;
+      uniform vec3 uColor2;
+      uniform vec3 uColor3;
+      uniform float uAlphaScale;
+      varying float vElev;
+      varying float vEdge;
+
+      void main() {
+        float t = clamp((vElev + 1.5) / 3.0, 0.0, 1.0);
+        vec3 col = t < 0.5
+          ? mix(uColor2, uColor1, t * 2.0)
+          : mix(uColor1, uColor3, (t - 0.5) * 2.0);
+        float alpha = (0.14 + t * 0.22) * vEdge * uAlphaScale;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  const waveMesh = new THREE.Mesh(waveGeo, waveMat);
+  waveMesh.rotation.x = -Math.PI * 0.34;
+  waveMesh.position.set(0, -1.8, -2.5);
+  scene.add(waveMesh);
+
+  // 2. Large Glowing Bokeh Particles spread across full screen width
+  const count = isMobile ? 550 : 1200;
+  const positions = new Float32Array(count * 3);
+  const seeds = new Float32Array(count * 3);
+
+  for (let i = 0; i < count; i++) {
+    const i3 = i * 3;
+    positions[i3] = (Math.random() - 0.5) * 20;
+    positions[i3 + 1] = (Math.random() - 0.5) * 12;
+    positions[i3 + 2] = (Math.random() - 0.5) * 8;
+
+    seeds[i3] = Math.random();
+    seeds[i3 + 1] = Math.random();
+    seeds[i3 + 2] = 0.5 + Math.random() * 1.5;
+  }
+
+  const particleGeo = new THREE.BufferGeometry();
+  particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  particleGeo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
 
   const particleMat = new THREE.ShaderMaterial({
     uniforms,
@@ -104,31 +161,23 @@ export function createThreeExhibitionScene() {
 
       void main() {
         vec3 p = position;
-        float t = uTime * (0.32 + aSeed.z * 0.12);
+        float t = uTime * (0.35 + aSeed.z * 0.16);
 
-        // Organic gallery ribbon / wave displacement
-        p.x += sin(t + p.y * 0.65 + aSeed.x * 6.28) * 0.42;
-        p.y += cos(t * 0.9 + p.x * 0.55 + aSeed.y * 6.28) * 0.38;
-        p.z += sin(t * 0.7 + p.x * 0.4) * 0.35;
+        p.x += sin(t + p.y * 0.55 + aSeed.x * 6.28) * 0.65;
+        p.y += cos(t * 0.85 + p.x * 0.45 + aSeed.y * 6.28) * 0.55;
+        p.z += sin(t * 0.65 + p.x * 0.3) * 0.45;
 
-        // Survey progress tightens and elevates the field subtly
-        p *= mix(1.0, 0.84, uProgress);
-        p.y += uProgress * 0.35;
-
-        // Radial shockwave on tap/interaction
         float dist = length(p.xy);
-        float wave = sin(dist * 2.2 - (1.0 - uPulse) * 8.0) * uPulse;
-        p += normalize(p + 0.001) * (wave * 0.45 + uCelebrate * 1.15);
-
-        // Subtle pointer repulsion/attraction parallax
-        p.xy += uPointer * (0.35 * aSeed.x);
+        float wave = sin(dist * 1.5 - (1.0 - uPulse) * 8.0) * uPulse;
+        p += normalize(p + 0.001) * (wave * 0.85 + uCelebrate * 1.8);
+        p.xy += uPointer * (0.85 * aSeed.x);
 
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mvPosition;
-        gl_PointSize = (18.0 + aSeed.z * 16.0 + uPulse * 10.0) * uPixelRatio / max(1.0, -mvPosition.z);
+        gl_PointSize = (62.0 + aSeed.z * 68.0 + uPulse * 48.0 + uCelebrate * 55.0) * uPixelRatio / max(1.0, -mvPosition.z);
 
-        vMix = clamp(0.5 + 0.5 * sin(aSeed.x * 6.28 + uTime * 0.4 + p.y * 0.35), 0.0, 1.0);
-        vAlpha = smoothstep(14.0, 3.0, -mvPosition.z) * (0.45 + 0.55 * aSeed.y);
+        vMix = clamp(0.5 + 0.5 * sin(aSeed.x * 6.28 + uTime * 0.5 + p.x * 0.25), 0.0, 1.0);
+        vAlpha = smoothstep(18.0, 3.0, -mvPosition.z) * (0.55 + 0.45 * aSeed.y);
       }
     `,
     fragmentShader: `
@@ -142,11 +191,12 @@ export function createThreeExhibitionScene() {
       void main() {
         float d = length(gl_PointCoord - vec2(0.5));
         if (d > 0.5) discard;
-        float glow = pow(1.0 - d * 2.0, 2.2);
+        float core = smoothstep(0.5, 0.05, d);
+        float glow = pow(core, 1.8);
         vec3 col = vMix < 0.5
           ? mix(uColor1, uColor2, vMix * 2.0)
           : mix(uColor2, uColor3, (vMix - 0.5) * 2.0);
-        gl_FragColor = vec4(col, glow * vAlpha * uAlphaScale);
+        gl_FragColor = vec4(col, glow * vAlpha * 0.85 * uAlphaScale);
       }
     `
   });
@@ -154,38 +204,28 @@ export function createThreeExhibitionScene() {
   const points = new THREE.Points(particleGeo, particleMat);
   scene.add(points);
 
-  // 2. Central Abstract Geodesic Core + Orbital Rings
-  const sculptureGroup = new THREE.Group();
-  scene.add(sculptureGroup);
-
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: palette.c1,
-    wireframe: true,
-    transparent: true,
-    opacity: palette.isLight ? 0.16 : 0.14
-  });
-  const coreMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(2.05, 2), coreMat);
-  sculptureGroup.add(coreMesh);
+  // 3. Wide Orbital Rings visible outside the card edges
+  const ringGroup = new THREE.Group();
+  scene.add(ringGroup);
 
   const ringMat1 = new THREE.MeshBasicMaterial({
-    color: palette.c2,
+    color: palette.c1,
     transparent: true,
-    opacity: palette.isLight ? 0.22 : 0.24
+    opacity: palette.isLight ? 0.28 : 0.34
   });
-  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(2.9, 0.014, 12, 110), ringMat1);
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.025, 12, 128), ringMat1);
   ring1.rotation.x = Math.PI * 0.38;
-  sculptureGroup.add(ring1);
+  ringGroup.add(ring1);
 
   const ringMat2 = new THREE.MeshBasicMaterial({
     color: palette.c3,
     transparent: true,
-    opacity: palette.isLight ? 0.18 : 0.2
+    opacity: palette.isLight ? 0.24 : 0.28
   });
-  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(3.45, 0.011, 12, 110), ringMat2);
-  ring2.rotation.y = Math.PI * 0.32;
-  sculptureGroup.add(ring2);
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(5.9, 0.02, 12, 128), ringMat2);
+  ring2.rotation.y = Math.PI * 0.34;
+  ringGroup.add(ring2);
 
-  // Interactive State
   let targetX = 0, targetY = 0, curX = 0, curY = 0;
   let pulse = 0, celebrate = 0, targetProgress = 0, curProgress = 0;
   let spinBoost = 0;
@@ -200,12 +240,13 @@ export function createThreeExhibitionScene() {
     uniforms.uColor1.value.copy(next.c1);
     uniforms.uColor2.value.copy(next.c2);
     uniforms.uColor3.value.copy(next.c3);
-    uniforms.uAlphaScale.value = next.isLight ? 0.55 : 0.9;
-    particleMat.blending = next.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+    uniforms.uAlphaScale.value = next.isLight ? 0.65 : 1.0;
+    const blend = next.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+    particleMat.blending = blend;
+    waveMat.blending = blend;
     particleMat.needsUpdate = true;
-    coreMat.color.copy(next.c1);
-    coreMat.opacity = next.isLight ? 0.16 : 0.14;
-    ringMat1.color.copy(next.c2);
+    waveMat.needsUpdate = true;
+    ringMat1.color.copy(next.c1);
     ringMat2.color.copy(next.c3);
   };
 
@@ -218,8 +259,8 @@ export function createThreeExhibitionScene() {
     last = now;
 
     uniforms.uTime.value += dt;
-    curX += (targetX - curX) * 0.06;
-    curY += (targetY - curY) * 0.06;
+    curX += (targetX - curX) * 0.07;
+    curY += (targetY - curY) * 0.07;
     uniforms.uPointer.value.set(curX, curY);
 
     pulse *= Math.pow(0.06, dt);
@@ -231,21 +272,19 @@ export function createThreeExhibitionScene() {
     uniforms.uCelebrate.value = celebrate;
     uniforms.uProgress.value = curProgress;
 
-    const baseSpin = dt * (0.14 + curProgress * 0.16 + spinBoost);
-    points.rotation.y += baseSpin * 0.45;
-    points.rotation.x = curY * 0.14;
+    const baseSpin = dt * (0.16 + curProgress * 0.2 + spinBoost);
+    points.rotation.y += baseSpin * 0.3;
+    ringGroup.rotation.y += baseSpin * 0.95;
+    ringGroup.rotation.x = curY * 0.24 + Math.sin(uniforms.uTime.value * 0.4) * 0.1;
+    ringGroup.scale.setScalar(1 + pulse * 0.12 + celebrate * 0.2);
+    ring1.rotation.z += dt * (0.25 + spinBoost);
+    ring2.rotation.x -= dt * (0.2 + spinBoost);
 
-    sculptureGroup.rotation.y += baseSpin * 1.2;
-    sculptureGroup.rotation.x = curY * 0.28 + Math.sin(uniforms.uTime.value * 0.4) * 0.1;
-    sculptureGroup.position.x = curX * 0.35;
-    sculptureGroup.position.y = curY * 0.25;
+    camera.position.x = curX * 0.55;
+    camera.position.y = 0.6 + curY * 0.4;
+    camera.position.z = 10 - curProgress * 1.1 - celebrate * 0.7;
+    camera.lookAt(0, 0, 0);
 
-    const scale = 1 + pulse * 0.16 + celebrate * 0.24;
-    sculptureGroup.scale.setScalar(scale);
-    ring1.rotation.z += dt * (0.28 + spinBoost);
-    ring2.rotation.x -= dt * (0.22 + spinBoost);
-
-    camera.position.z = 9.5 - curProgress * 0.9 - celebrate * 0.6;
     renderer.render(scene, camera);
     rafId = requestAnimationFrame(tick);
   };
@@ -262,16 +301,16 @@ export function createThreeExhibitionScene() {
   return {
     syncTheme,
     pulse(strength = 0.85) {
-      pulse = Math.min(1.4, Math.max(pulse, strength));
-      spinBoost = Math.min(2.2, spinBoost + strength * 0.9);
+      pulse = Math.min(1.5, Math.max(pulse, strength));
+      spinBoost = Math.min(2.4, spinBoost + strength * 0.95);
     },
     setProgress(p) {
       targetProgress = Math.max(0, Math.min(1, Number(p) || 0));
     },
     celebrate() {
       celebrate = 1.0;
-      pulse = 1.2;
-      spinBoost = 2.6;
+      pulse = 1.3;
+      spinBoost = 2.8;
     }
   };
 }
